@@ -4,8 +4,8 @@ Development fork of [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-p
 
 ## What's new in 0.5 — development candidate
 
-- **Smooth Mode** can now be switched during playback without reopening the file. Press **Command-S (⌘S)**, click the checkbox in the desktop Remote, or use **Smooth Mode** in the headset's Format or Video Info panel. The setting is remembered between launches (default ON for a fresh preference); command-line flags `--normal-pacing` and `--smooth` override the saved preference at launch.
-- **Video Info (⌘I)** opens or closes a live panel over the video in the headset. It is also available via the headset control panel and desktop Remote. The player continues playback; the panel remains open until dismissed, the headset is removed, or the app loses focus. It reports filename, source codec/resolution/nominal frame rate/estimated bitrate when track metadata is available, decoded buffer format and dimensions, active backend, libav video output FPS and queue, active VR projection/stereo, renderer FPS and panel Hz, GPU time, frame gap and missed refreshes. The two FPS measurements describe different stages.
+- **Smooth Mode** can now be switched during playback without reopening the file. Press **X**, click the checkbox in the desktop Remote, or use **Smooth Mode** in the headset's Format or Video Info panel. The setting is remembered between launches (default ON for a fresh preference); command-line flags `--normal-pacing` and `--smooth` override the saved preference at launch.
+- **Video Info (Z)** opens or closes a live panel over the video in the headset. It is also available via the headset control panel and desktop Remote. The player continues playback; the panel remains open until dismissed, the headset is removed, or the app loses focus. It reports filename, source codec/resolution/nominal frame rate/estimated bitrate when track metadata is available, decoded buffer format and dimensions, active backend, libav video output FPS and queue, active VR projection/stereo, renderer FPS and panel Hz, GPU time, frame gap and missed refreshes. The two FPS measurements describe different stages. Both X and Z are single-letter shortcuts using the active keyboard layout (including Czech QWERTZ); Command is not required. Holding a key does not repeatedly toggle the setting.
 - Source dimensions, decoder selection, audio clock, stereo projection and shader pipeline are unchanged from 0.4. Smooth Mode still changes the same queue-drain policy, not image quality. An extended presentation queue may increase tracking latency.
 
 This branch is a candidate: source review only, not yet built or run on macOS/PSVR2. Verify keyboard shortcuts, buttons, persistence, playback and performance before replacing 0.4. Images below remain upstream illustrations.
@@ -177,7 +177,7 @@ view) · `B` camera view (`M` stereo/mono, `,`/`.` convergence) ·
 `F` projection · `G` stereo · `V` vertical flip · `,`/`.` stereo depth (pushes
 an uncomfortably close scene away; separate from camera convergence) ·
 `←/→` ±15 s · `↑/↓` volume · `9`/`0` headset brightness ·
-`+/-` fisheye FOV, flat screen size or camera lens angle · `⌘I` video info · `⌘S` Smooth Mode · `Q` quit.
+`+/-` fisheye FOV, flat screen size or camera lens angle · `Z` video info · `X` Smooth Mode · `Q` quit.
 Mouse: move — panel · click — select · right-drag — tilt scene ·
 wheel — scroll list. Trackpad: two-finger scroll — list, two-finger
 press-drag — tilt scene.
