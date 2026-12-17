@@ -72,9 +72,9 @@ final class UIOverlay {
 
     weak var renderer: Renderer?
     var onOpenFile: ((URL) -> Void)?
-    // true — window on top of everything (normal mode), false — lower it
-    // so the system access dialog doesn't end up under our window
+    // false before protected directory I/O, true after it has returned.
     var onWindowLevelRequest: ((Bool) -> Void)?
+    var isReadingDirectory: Bool { loading }
 
     private var mode = PanelMode.controls
     private var buttons: [Button] = []
@@ -107,9 +107,8 @@ final class UIOverlay {
     func setDiagnosticsVisible(_ visible: Bool) {
         diagnosticsVisible = visible
         if visible { releaseMouse() }
-        else if active && !releasedForDialog && NSApp.isActive { captureMouse() }
+        else if active && !loading && NSApp.isActive { captureMouse() }
     }
-    private var releasedForDialog = false
     // Headset on the head (proximity sensor): headset off means normal work
     // at the Mac — don't touch the mouse and don't wake the panel
     private var hmdWorn = true
@@ -330,16 +329,10 @@ final class UIOverlay {
             currentFile = URL(fileURLWithPath: saved)
         }
         if dir == nil, let saved = UserDefaults.standard.string(forKey: "lastDir") {
-            let url = URL(fileURLWithPath: saved)
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                dir = url
-            }
+            dir = URL(fileURLWithPath: saved)
         }
         if dir == nil {
-            let movies = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies")
-            dir = FileManager.default.fileExists(atPath: movies.path)
-                ? movies : FileManager.default.homeDirectoryForCurrentUser
+            dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies")
         }
         loadDir(dir!)
         if !active {
@@ -349,6 +342,7 @@ final class UIOverlay {
     }
 
     private func loadDir(_ dir: URL) {
+        guard !loading else { return }
         // Remember where we stopped in the folder we are leaving
         if !pickerEntries.isEmpty {
             scrollMemory[pickerDir.path] = pickerScroll
@@ -358,6 +352,10 @@ final class UIOverlay {
         pickerEntries = []
         metaCache.cancelPending() // thumbnails of the folder we left are no longer needed
         loading = true
+        // Let the system present its own Allow/Deny prompt on the desktop.
+        // Do this BEFORE touching the folder, not after a prompt is already open.
+        releaseMouse()
+        onWindowLevelRequest?(false)
         loadStarted = CACurrentMediaTime()
         loadToken += 1
         let token = loadToken
@@ -365,7 +363,7 @@ final class UIOverlay {
         redrawSoon()
 
         let exts = videoExtensions
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) {
             var entries: [PickerEntry] = []
             if dir.path == "/" {
                 // Above the root — list of mounted drives
@@ -378,9 +376,17 @@ final class UIOverlay {
 
             // Resolve symlinks: /Volumes/Macintosh HD points to /
             let target = dir.resolvingSymlinksInPath()
-            let contents = (try? FileManager.default.contentsOfDirectory(
-                at: target, includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles])) ?? []
+            let contents: [URL]
+            let failure: String?
+            do {
+                contents = try FileManager.default.contentsOfDirectory(
+                    at: target, includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles])
+                failure = nil
+            } catch {
+                contents = []
+                failure = error.localizedDescription
+            }
 
             var dirs: [PickerEntry] = []
             var files: [PickerEntry] = []
@@ -412,11 +418,11 @@ final class UIOverlay {
                 self.pickerEntries = entries
                 self.loading = false
                 self.restoreScroll()
-                if self.releasedForDialog {
-                    self.releasedForDialog = false
-                    self.onWindowLevelRequest?(true)
-                    self.captureMouse()
-                    self.clearOSD() // dialog answered — remove the hint
+                self.onWindowLevelRequest?(true)
+                if self.active && NSApp.isActive { self.captureMouse() }
+                if let failure {
+                    print("[player] Folder read failed: \(failure)")
+                    self.showOSD("Folder unavailable or access denied", duration: 5)
                 }
                 self.buildPickerButtons()
                 self.redrawSoon()
@@ -504,7 +510,7 @@ final class UIOverlay {
             lastButtonHeld = CACurrentMediaTime()
         }
 
-        if moved && NSApp.isActive {
+        if moved && NSApp.isActive && !loading {
             lastActivity = CACurrentMediaTime()
             if active && !rightHeld {
                 cursorU = min(1 + Self.marginU, max(-Self.marginU, cursorU + Double(dx) / 900.0))
@@ -533,21 +539,9 @@ final class UIOverlay {
             }
         }
 
-        // Volume read is taking long: macOS showed an access prompt on the
-        // monitor. The dialog steals focus from the app, so this check goes
-        // before all the NSApp.isActive and panel-visibility exits — otherwise
-        // the hint wouldn't show exactly when it is needed
-        if loading && !releasedForDialog && CACurrentMediaTime() - loadStarted > 1.5 {
-            releasedForDialog = true
-            releaseMouse(restorePosition: false)
-            // Lower the window: the access dialog could be under it
-            onWindowLevelRequest?(false)
-            // Stays until the dialog is answered (cleared at the end of loadDir)
-            showOSD("Confirm access in the dialog on the main monitor", duration: 3600)
-            print("[player] Volume read is taking long — macOS is probably waiting for access permission.")
-            print("[player] The dialog should appear on the monitor; if it is not there, click")
-            print("[player] \"Open access settings\" in the hint window on the monitor.")
-        }
+        // While the system is resolving permission, keep the desktop mouse free.
+        // No app-created access window and no Accessibility or Full Disk Access request.
+        if loading { return }
 
         // Without an open video the hidden panel means an empty gray scene:
         // whoever puts on the headset won't guess to move the mouse, so keep
@@ -617,7 +611,7 @@ final class UIOverlay {
     }
 
     private func captureMouse() {
-        guard captureEnabled, hmdWorn, !mouseCaptured, !diagnosticsVisible else { return }
+        guard captureEnabled, hmdWorn, !mouseCaptured, !diagnosticsVisible, !loading else { return }
         mouseCaptured = true
         savedMousePos = CGEvent(source: nil)?.location
         if let warp = warpPoint {
@@ -649,7 +643,6 @@ final class UIOverlay {
     func hide() {
         guard active else { return }
         active = false
-        releasedForDialog = false
         // The format submenu doesn't survive hiding the panel
         if mode == .format || mode == .info {
             mode = .controls
