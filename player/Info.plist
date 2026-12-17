@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>UNICORN VR Player</string>
+	<string>UNICORN VR Browser Lab</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -20,20 +20,29 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>local.unicorn.vrplayer.browserlab.handoff</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>unicornvr06</string></array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>psvr2player</string>
 	<key>CFBundleGetInfoString</key>
-	<string>UNICORN VR Player 0.5.1</string>
+	<string>UNICORN VR Browser Lab 0.6.0</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.unicorn.vrplayer</string>
+	<string>local.unicorn.vrplayer.browserlab</string>
 	<key>CFBundleName</key>
-	<string>UNICORN VR Player</string>
+	<string>UNICORN VR Browser Lab</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.5.1</string>
+	<string>0.6.0</string>
 	<key>CFBundleVersion</key>
-	<string>5.1</string>
+	<string>6.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSDesktopFolderUsageDescription</key>
