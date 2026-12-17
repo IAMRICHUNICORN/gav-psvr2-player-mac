@@ -23,7 +23,7 @@
 	<key>CFBundleExecutable</key>
 	<string>psvr2player</string>
 	<key>CFBundleGetInfoString</key>
-	<string>UNICORN VR Player 0.4</string>
+	<string>UNICORN VR Player 0.5</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.unicorn.vrplayer</string>
 	<key>CFBundleName</key>
@@ -31,9 +31,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.4</string>
+	<string>0.5</string>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>5</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSDesktopFolderUsageDescription</key>
