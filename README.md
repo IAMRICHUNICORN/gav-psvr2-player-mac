@@ -1,3 +1,5 @@
+> **Browser Lab experiment (0.6.0):** see [Brave integration and installation](browser-extension/README.md). The underlying 0.5.1 baseline remains described below. This branch is not a stable release.
+
 # UNICORN VR Player 0.5.1 (development candidate) for macOS and PSVR2
 
 Development fork of [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov, based on commit `2dea230c5b300bc24e34d47ed50c731ff51f04da`. Original headset tracking, projection, stereo rendering and controls are retained.
