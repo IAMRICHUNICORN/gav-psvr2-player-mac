@@ -1974,12 +1974,21 @@ final class PlayerView: MTKView {
 
     override func keyDown(with event: NSEvent) {
         guard let r = renderer else { return }
+        let key = event.charactersIgnoringModifiers?.lowercased()
         if event.modifierFlags.contains(.command) {
-            if event.isARepeat { return }
-            let key = event.charactersIgnoringModifiers?.lowercased()
-            if key == "i" { r.overlay?.toggleVideoInfo(); return }
-            if key == "s" { r.toggleSmoothPacing(); return }
-            if key != "q" { return }
+            if event.isARepeat || key != "q" { return }
+        } else if !event.modifierFlags.contains(.control),
+                  !event.modifierFlags.contains(.option) {
+            // Use the typed letter, not its physical key position:
+            // Z must work on Czech QWERTZ as well as QWERTY keyboards.
+            if key == "x" {
+                if !event.isARepeat { r.toggleSmoothPacing() }
+                return
+            }
+            if key == "z" {
+                if !event.isARepeat { r.overlay?.toggleVideoInfo() }
+                return
+            }
         }
         switch event.keyCode {
         case 12, 53: // Q, Esc
@@ -2402,7 +2411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // on the headset display is not focused
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.modifierFlags.contains(.command),
-               !["i", "s", "q"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") {
+               event.charactersIgnoringModifiers?.lowercased() != "q" {
                 return event
             }
             view.keyDown(with: event)
@@ -2485,7 +2494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         print("[player] Controls: Space pause · R or headset Fn button — recenter · F projection · G stereo · V flip")
         print("[player]           ←/→ ±15s · ↑/↓ volume · 9/0 brightness · +/- fisheye FOV / screen size · Q quit")
-        print("[player]           ⌘I video info · ⌘S Smooth Mode")
+        print("[player]           Z video info · X Smooth Mode")
         print("[player]           debug: P prediction · [/] lookahead · T lookahead mode · S scanout · C chromatic")
     }
 
@@ -2615,10 +2624,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addRow("Position", id: "pos", key: "Space · ←/→")
         addRow("Volume", id: "vol", key: "↑/↓")
         addRow("Speed", id: "rate", key: "panel in headset")
-        let smooth = NSButton(checkboxWithTitle: "Smooth Mode (⌘S)", target: self,
+        let smooth = NSButton(checkboxWithTitle: "Smooth Mode (X)", target: self,
                               action: #selector(toggleSmoothFromRemote))
         smoothButton = smooth
-        let info = NSButton(title: "Video Info (⌘I)", target: self,
+        let info = NSButton(title: "Video Info (Z)", target: self,
                             action: #selector(toggleInfoFromRemote))
         grid.addRow(with: [label("Playback tools", color: .secondaryLabelColor), smooth, info])
         addHeader("Image")
