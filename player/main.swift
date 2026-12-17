@@ -1770,7 +1770,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         autoPaused = false
         pausedByPassthrough = false
         print("[player] stop — file closed")
-        overlay?.showPickerHome()
+        overlay?.openPicker()
     }
 
     // Anchor the panel in front of the current gaze (keeping the horizon)
@@ -2431,20 +2431,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     var playerView: PlayerView?
     var accessHelperWindow: NSWindow?
-    private var desktopPickerActive = false
-    private var desktopReportActive = false
-    private var fileAccessDepth = 0
-
-    private var desktopAccessPending: Bool {
-        desktopPickerActive || desktopReportActive || fileAccessDepth > 0 || accessHelperWindow != nil
-            || renderer?.overlay?.isReadingDirectory == true
-    }
     // Remote-control window on the regular monitor: holds keyboard focus so
     // system dialogs open on a visible screen, not inside the headset
     var controlWindow: NSWindow?
     // Value fields in the remote's table, by row identifier
     var controlValues: [String: NSTextField] = [:]
     private var smoothButton: NSButton?
+    private var diagnosticsSheetActive = false
     var statusTimer: Timer?
     // MKV being remuxed before playback (one at a time)
     var remuxer: Remuxer?
@@ -2517,7 +2510,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onOpenFile = { [weak self] url in
             self?.loadVideo(url)
         }
-        overlay.onPrepareAccess = { [weak self] in self?.prepareDesktopAccess() }
         overlay.onWindowLevelRequest = { [weak self] onTop in
             onTop ? self?.hideAccessHelper() : self?.showAccessHelper()
         }
@@ -2532,6 +2524,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? "PS VR2 mirrors the monitor — set it to \u{201C}Extended display\u{201D} in Displays settings"
                     : "Headset not found — power on PS VR2, then restart the player",
                 duration: 3600)
+        }
+
+        if let url = videoURL {
+            loadVideo(url)
         }
 
         let view = PlayerView(frame: screen.frame, device: device)
@@ -2568,13 +2564,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
 
-        // Create/focus the desktop Remote before any media I/O can prompt macOS.
-        if let url = videoURL { loadVideo(url) }
-
         // Safety net: catch keys at the application level even if the window
         // on the headset display is not focused
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if self?.desktopAccessPending == true { return event }
+            if self?.diagnosticsSheetActive == true { return event }
             if event.modifierFlags.contains(.command),
                event.charactersIgnoringModifiers?.lowercased() != "q" {
                 return event
@@ -2583,7 +2576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
         _ = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDragged) { [weak self] event in
-            if self?.desktopAccessPending == true { return event }
+            if self?.diagnosticsSheetActive == true { return event }
             view.rightMouseDragged(with: event)
             return nil
         }
@@ -2653,9 +2646,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.isPaused = false
         }
 
-        // No file — show the headset picker without automatically touching a protected folder.
+        // No file — open the picker in the headset right away
         if videoURL == nil {
-            overlay.showPickerHome()
+            overlay.openPicker()
         }
 
         print("[player] Controls: Space pause · R or headset Fn button — recenter · F projection · G stereo · V flip")
@@ -2786,12 +2779,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         addHeader("Playback")
-        let openFile = NSButton(title: "Open video…", target: self,
-                                action: #selector(openVideoFromDesktop))
-        let logButton = NSButton(title: "Open log", target: self,
-                                 action: #selector(openPlayerLog))
-        grid.addRow(with: [label("Choose file", color: .secondaryLabelColor), openFile,
-                           logButton])
         addRow("File", id: "file", key: "")
         addRow("Position", id: "pos", key: "Space · ←/→")
         addRow("Volume", id: "vol", key: "↑/↓")
@@ -2810,6 +2797,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let run = NSButton(title: "Benchmark (K)", target: self,
                            action: #selector(toggleBenchmarkFromRemote))
         grid.addRow(with: [report, benchmarkValue, run])
+        let logButton = NSButton(title: "Open log", target: self,
+                                 action: #selector(openPlayerLog))
+        grid.addRow(with: [label("Diagnostics", color: .secondaryLabelColor), logButton,
+                           NSGridCell.emptyContentView])
         addHeader("Image")
         addRow("Projection", id: "proj", key: "F")
         addRow("Stereo", id: "stereo", key: "G")
@@ -2870,31 +2861,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateControlStatus()
     }
 
-    @objc private func openVideoFromDesktop() {
-        if renderer?.overlay?.isReadingDirectory == true {
-            renderer?.overlay?.cancelDirectoryRead()
-        }
-        guard !desktopAccessPending else { return }
-        guard let parent = (controlWindow ?? (window as NSWindow?)) else { return }
-        desktopPickerActive = true
-        prepareDesktopAccess()
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedFileTypes = ["mp4", "m4v", "mov", "mkv"]
-        panel.message = "Select a video on the desktop monitor."
-        panel.beginSheetModal(for: parent) { [weak self] response in
-            guard let self else { return }
-            self.desktopPickerActive = false
-            if response == .OK, let url = panel.url {
-                self.loadVideo(url)
-            } else {
-                self.finishDesktopAccess()
-            }
-        }
-    }
-
     @objc private func toggleBenchmarkFromRemote() {
         renderer?.toggleBenchmark()
         updateControlStatus()
@@ -2936,11 +2902,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Display and copy diagnostics on our own desktop Remote. No new app
     // window can accidentally open on the headset, and the keyboard is free.
     private func showDiagnosticSheet(title: String, body: String) {
-        guard !desktopPickerActive, !desktopReportActive,
+        guard !diagnosticsSheetActive,
               let parent = (controlWindow ?? (window as NSWindow?)),
               parent.attachedSheet == nil else { return }
-        desktopReportActive = true
-        prepareDesktopAccess()
+        diagnosticsSheetActive = true
+        renderer?.overlay?.setDiagnosticsVisible(true)
+        parent.makeKeyAndOrderFront(nil)
         let alert = NSAlert()
         alert.messageText = title
         alert.addButton(withTitle: "Close")
@@ -2967,8 +2934,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(body, forType: .string)
             }
-            self?.desktopReportActive = false
-            self?.finishDesktopAccess()
+            self?.diagnosticsSheetActive = false
+            self?.renderer?.overlay?.setDiagnosticsVisible(false)
         }
     }
 
@@ -3062,41 +3029,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.sweeper = sweeper
     }
 
-    // Give protected I/O the desktop context before it begins. macOS still
-    // controls where its own security dialogs appear; this is not a TCC bypass.
-    private func prepareDesktopAccess() {
-        renderer?.overlay?.setDesktopInteraction(true)
-        guard let control = controlWindow else { return }
-        window?.level = .normal
-        control.makeKeyAndOrderFront(nil)
-        if let screen = control.screen, let primary = NSScreen.screens.first,
-           let point = CGEvent(source: nil)?.location {
-            let frame = CGRect(x: screen.frame.minX, y: primary.frame.height - screen.frame.maxY,
-                               width: screen.frame.width, height: screen.frame.height)
-            if !frame.contains(point) {
-                CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
-            }
-        }
-    }
-
-    private func finishDesktopAccess() {
-        guard !desktopAccessPending else { return }
-        if controlWindow != nil {
-            window?.level = .mainMenu + 1
-        }
-        renderer?.overlay?.setDesktopInteraction(false)
-    }
-
     // macOS shows the system access prompt on the active window's screen.
     // Our window is in the headset, so while waiting we open a helper window
     // on the regular monitor: the dialog will appear there too.
     private func showAccessHelper() {
-        renderer?.overlay?.setDesktopInteraction(true)
-        if controlWindow != nil { window?.level = .normal }
+        window.level = .normal
         guard accessHelperWindow == nil else { return }
 
-        let deskScreen = controlWindow?.screen ?? NSScreen.main!
-        let size = NSSize(width: 540, height: 180)
+        let deskScreen = NSScreen.screens.first { !$0.localizedName.localizedCaseInsensitiveContains("PS VR2") }
+            ?? NSScreen.main!
+        let size = NSSize(width: 520, height: 150)
         let frame = NSRect(
             x: deskScreen.frame.midX - size.width / 2,
             y: deskScreen.frame.midY - size.height / 2,
@@ -3105,46 +3047,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let helper = NSWindow(
             contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false,
             screen: deskScreen)
-        helper.title = "UNICORN VR Player — Disk Access"
-        helper.level = .normal
+        helper.title = "GAV PSVR2 Player — Disk Access"
+        helper.level = .floating
 
         let label = NSTextField(wrappingLabelWithString:
             "Waiting for disk access.\n\n"
-            + "Allow access in the system prompt if it appeared. If it is stuck or missing, "
-            + "choose Cancel wait to return to the file picker in the headset. "
-            + "You can then select a different folder.")
+            + "Allow access in the system prompt if it appeared. "
+            + "If there is no prompt, press the button below: \"Full Disk Access\" "
+            + "and the app folder will open. Add PSVR2Player.app with the \"+\" button, "
+            + "enable the toggle, then pick the disk again.")
         label.frame = NSRect(x: 20, y: 60, width: size.width - 40, height: size.height - 76)
         label.font = .systemFont(ofSize: 13)
         helper.contentView?.addSubview(label)
 
         let button = NSButton(title: "Open access settings", target: self,
-                              action: #selector(openFileAccessSettings))
+                              action: #selector(openFullDiskAccess))
         button.frame = NSRect(x: 20, y: 16, width: 240, height: 32)
         button.bezelStyle = .rounded
         helper.contentView?.addSubview(button)
-        let cancel = NSButton(title: "Cancel wait", target: self,
-                              action: #selector(cancelFolderWait))
-        cancel.frame = NSRect(x: 290, y: 16, width: 230, height: 32)
-        cancel.bezelStyle = .rounded
-        helper.contentView?.addSubview(cancel)
 
-        // Do not steal focus from a system permission dialog already on screen.
+        helper.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         accessHelperWindow = helper
-        helper.orderFront(nil)
         print("[player] Access-waiting window opened on the monitor")
     }
 
-    @objc private func cancelFolderWait() {
-        renderer?.overlay?.cancelDirectoryRead()
-        hideAccessHelper()
-    }
-
-    @objc private func openFileAccessSettings() {
+    @objc private func openFullDiskAccess() {
         if let url = URL(string:
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
             NSWorkspace.shared.open(url)
         }
-        print("[player] Check Privacy & Security → Files and Folders for UNICORN VR Player")
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        print("[player] Full Disk Access → \"+\" → \(Bundle.main.bundleURL.path)")
     }
 
     private func hideAccessHelper() {
@@ -3152,18 +3086,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             helper.orderOut(nil)
             accessHelperWindow = nil
         }
-        finishDesktopAccess()
+        window.level = .mainMenu + 1
+        window.orderFrontRegardless()
+        if let control = controlWindow {
+            control.makeKeyAndOrderFront(nil)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            if let view = playerView {
+                window.makeFirstResponder(view)
+            }
+        }
     }
 
     func loadVideo(_ url: URL) {
         guard let renderer else { return }
-        renderer.overlay?.cancelDirectoryRead()
-        fileAccessDepth += 1
-        prepareDesktopAccess()
-        defer {
-            fileAccessDepth -= 1
-            finishDesktopAccess()
-        }
         // A new choice replaces an MKV still being prepared
         if let r = remuxer {
             r.cancel()
@@ -3238,7 +3174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if renderer.video != nil {
             renderer.stopVideo() // opens the list itself
         } else {
-            overlay.showPickerHome()
+            overlay.openPicker()
         }
         let r = Remuxer(source: url)
         var shownPercent = -1
