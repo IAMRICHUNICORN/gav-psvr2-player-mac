@@ -6,6 +6,7 @@ LIBUSB_CFLAGS = -I$(BREW_PREFIX)/include/libusb-1.0
 LIBUSB_LDFLAGS = -L$(BREW_PREFIX)/lib -lusb-1.0
 
 APP = PSVR2Player.app
+CODESIGN_IDENTITY ?= -
 
 all: $(APP)
 
@@ -32,10 +33,13 @@ $(APP): psvr2player Info.plist environment.jpg
 	cp Info.plist $(APP)/Contents/Info.plist
 	cp psvr2player $(APP)/Contents/MacOS/psvr2player
 	cp environment.jpg $(APP)/Contents/Resources/environment.jpg
-	codesign --force --deep --sign - $(APP)
+	codesign --force --deep --sign "$(CODESIGN_IDENTITY)" "$(APP)"
 	@echo "Done: $(APP) — run ./play [file]"
 
 clean:
 	rm -rf unicorn_decode.o psvr2player cpsvr2.o lut.o $(APP)
 
-.PHONY: all clean
+sign: $(APP)
+	codesign --force --deep --sign "$(CODESIGN_IDENTITY)" "$(APP)"
+
+.PHONY: all clean sign
