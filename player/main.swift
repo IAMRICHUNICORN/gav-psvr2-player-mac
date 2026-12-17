@@ -1770,7 +1770,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         autoPaused = false
         pausedByPassthrough = false
         print("[player] stop — file closed")
-        overlay?.openPicker()
+        overlay?.showPickerHome()
     }
 
     // Anchor the panel in front of the current gaze (keeping the horizon)
@@ -2653,9 +2653,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.isPaused = false
         }
 
-        // No file — open the picker in the headset right away
+        // No file — show the headset picker without automatically touching a protected folder.
         if videoURL == nil {
-            overlay.openPicker()
+            overlay.showPickerHome()
         }
 
         print("[player] Controls: Space pause · R or headset Fn button — recenter · F projection · G stereo · V flip")
@@ -2871,6 +2871,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openVideoFromDesktop() {
+        if renderer?.overlay?.isReadingDirectory == true {
+            renderer?.overlay?.cancelDirectoryRead()
+        }
         guard !desktopAccessPending else { return }
         guard let parent = (controlWindow ?? (window as NSWindow?)) else { return }
         desktopPickerActive = true
@@ -3107,9 +3110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let label = NSTextField(wrappingLabelWithString:
             "Waiting for disk access.\n\n"
-            + "Allow access in the system prompt if it appeared. "
-            + "If there is no prompt, check Privacy & Security → Files and Folders. "
-            + "Allow only the required folder or volume, then try again.")
+            + "Allow access in the system prompt if it appeared. If it is stuck or missing, "
+            + "choose Cancel wait to return to the file picker in the headset. "
+            + "You can then select a different folder.")
         label.frame = NSRect(x: 20, y: 60, width: size.width - 40, height: size.height - 76)
         label.font = .systemFont(ofSize: 13)
         helper.contentView?.addSubview(label)
@@ -3119,11 +3122,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.frame = NSRect(x: 20, y: 16, width: 240, height: 32)
         button.bezelStyle = .rounded
         helper.contentView?.addSubview(button)
+        let cancel = NSButton(title: "Cancel wait", target: self,
+                              action: #selector(cancelFolderWait))
+        cancel.frame = NSRect(x: 290, y: 16, width: 230, height: 32)
+        cancel.bezelStyle = .rounded
+        helper.contentView?.addSubview(cancel)
 
         // Do not steal focus from a system permission dialog already on screen.
         accessHelperWindow = helper
         helper.orderFront(nil)
         print("[player] Access-waiting window opened on the monitor")
+    }
+
+    @objc private func cancelFolderWait() {
+        renderer?.overlay?.cancelDirectoryRead()
+        hideAccessHelper()
     }
 
     @objc private func openFileAccessSettings() {
@@ -3144,6 +3157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func loadVideo(_ url: URL) {
         guard let renderer else { return }
+        renderer.overlay?.cancelDirectoryRead()
         fileAccessDepth += 1
         prepareDesktopAccess()
         defer {
@@ -3224,7 +3238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if renderer.video != nil {
             renderer.stopVideo() // opens the list itself
         } else {
-            overlay.openPicker()
+            overlay.showPickerHome()
         }
         let r = Remuxer(source: url)
         var shownPercent = -1
