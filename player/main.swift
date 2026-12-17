@@ -2430,7 +2430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
     var playerView: PlayerView?
-    var accessHelperWindow: NSWindow?
+    private var nativeFolderAccessActive = false
     // Remote-control window on the regular monitor: holds keyboard focus so
     // system dialogs open on a visible screen, not inside the headset
     var controlWindow: NSWindow?
@@ -2511,7 +2511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.loadVideo(url)
         }
         overlay.onWindowLevelRequest = { [weak self] onTop in
-            onTop ? self?.hideAccessHelper() : self?.showAccessHelper()
+            onTop ? self?.finishNativeFolderAccess() : self?.beginNativeFolderAccess()
         }
         renderer.overlay = overlay
 
@@ -2567,7 +2567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Safety net: catch keys at the application level even if the window
         // on the headset display is not focused
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if self?.diagnosticsSheetActive == true { return event }
+            if self?.diagnosticsSheetActive == true || self?.nativeFolderAccessActive == true { return event }
             if event.modifierFlags.contains(.command),
                event.charactersIgnoringModifiers?.lowercased() != "q" {
                 return event
@@ -2576,7 +2576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
         _ = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDragged) { [weak self] event in
-            if self?.diagnosticsSheetActive == true { return event }
+            if self?.diagnosticsSheetActive == true || self?.nativeFolderAccessActive == true { return event }
             view.rightMouseDragged(with: event)
             return nil
         }
@@ -2634,7 +2634,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard first else { return kCVReturnSuccess }
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.renderer.displayOutputTime = pacer.takeOutputTime()
+                    let outputTime = pacer.takeOutputTime()
+                    guard !self.nativeFolderAccessActive || self.controlWindow == nil else { return }
+                    self.renderer.displayOutputTime = outputTime
                     self.playerView?.draw()
                 }
                 return kCVReturnSuccess
@@ -3015,6 +3017,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let sweeper = WindowSweeper(
             vrFrame: cgRect(vrScreen.frame), targetFrame: cgRect(deskScreen.frame))
         sweeper.onStray = { [weak self] name, moved in
+            // Do not suggest extra privileges for a normal macOS access prompt.
+            if self?.nativeFolderAccessActive == true {
+                print("[sweeper] \(name) is on the headset during native access; moved=\(moved)")
+                return
+            }
             if moved {
                 self?.renderer.overlay?.showOSD("Window \"\(name)\" moved to the monitor", duration: 4)
                 print("[sweeper] window \"\(name)\" moved from the headset screen to the monitor")
@@ -3029,73 +3036,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.sweeper = sweeper
     }
 
-    // macOS shows the system access prompt on the active window's screen.
-    // Our window is in the headset, so while waiting we open a helper window
-    // on the regular monitor: the dialog will appear there too.
-    private func showAccessHelper() {
-        window.level = .normal
-        guard accessHelperWindow == nil else { return }
-
-        let deskScreen = NSScreen.screens.first { !$0.localizedName.localizedCaseInsensitiveContains("PS VR2") }
-            ?? NSScreen.main!
-        let size = NSSize(width: 520, height: 150)
-        let frame = NSRect(
-            x: deskScreen.frame.midX - size.width / 2,
-            y: deskScreen.frame.midY - size.height / 2,
-            width: size.width, height: size.height)
-
-        let helper = NSWindow(
-            contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false,
-            screen: deskScreen)
-        helper.title = "GAV PSVR2 Player — Disk Access"
-        helper.level = .floating
-
-        let label = NSTextField(wrappingLabelWithString:
-            "Waiting for disk access.\n\n"
-            + "Allow access in the system prompt if it appeared. "
-            + "If there is no prompt, press the button below: \"Full Disk Access\" "
-            + "and the app folder will open. Add PSVR2Player.app with the \"+\" button, "
-            + "enable the toggle, then pick the disk again.")
-        label.frame = NSRect(x: 20, y: 60, width: size.width - 40, height: size.height - 76)
-        label.font = .systemFont(ofSize: 13)
-        helper.contentView?.addSubview(label)
-
-        let button = NSButton(title: "Open access settings", target: self,
-                              action: #selector(openFullDiskAccess))
-        button.frame = NSRect(x: 20, y: 16, width: 240, height: 32)
-        button.bezelStyle = .rounded
-        helper.contentView?.addSubview(button)
-
-        helper.makeKeyAndOrderFront(nil)
+    // Move the entire app context off the headset *before* starting I/O.
+    // The only prompt is Apple's own Allow/Deny dialog. No extra privileges.
+    private func beginNativeFolderAccess() {
+        nativeFolderAccessActive = true
+        guard let control = controlWindow else { return } // preview already on desktop
+        window.orderOut(nil)
+        control.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        accessHelperWindow = helper
-        print("[player] Access-waiting window opened on the monitor")
-    }
-
-    @objc private func openFullDiskAccess() {
-        if let url = URL(string:
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-            NSWorkspace.shared.open(url)
-        }
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-        print("[player] Full Disk Access → \"+\" → \(Bundle.main.bundleURL.path)")
-    }
-
-    private func hideAccessHelper() {
-        if let helper = accessHelperWindow {
-            helper.orderOut(nil)
-            accessHelperWindow = nil
-        }
-        window.level = .mainMenu + 1
-        window.orderFrontRegardless()
-        if let control = controlWindow {
-            control.makeKeyAndOrderFront(nil)
-        } else {
-            window.makeKeyAndOrderFront(nil)
-            if let view = playerView {
-                window.makeFirstResponder(view)
+        if let screen = control.screen, let primary = NSScreen.screens.first {
+            let frame = CGRect(x: screen.frame.minX, y: primary.frame.height - screen.frame.maxY,
+                               width: screen.frame.width, height: screen.frame.height)
+            if let point = CGEvent(source: nil)?.location, !frame.contains(point) {
+                CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
             }
         }
+        print("[player] Native folder access — desktop focus before directory read")
+    }
+
+    private func finishNativeFolderAccess() {
+        nativeFolderAccessActive = false
+        if let control = controlWindow {
+            window.orderFrontRegardless()
+            if NSApp.isActive { control.makeKeyAndOrderFront(nil) }
+        }
+        print("[player] Native folder access finished")
     }
 
     func loadVideo(_ url: URL) {
