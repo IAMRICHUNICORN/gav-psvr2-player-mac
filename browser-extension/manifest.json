@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "UNICORN VR — Play in VR",
+  "version": "0.1.0",
+  "description": "Send a direct video download to UNICORN VR Browser Lab.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "contextMenus",
+    "downloads",
+    "nativeMessaging",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Play video in UNICORN VR"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlnOfH4qudT74Ju9NtZXQxt9Em191z1Pd3T20S1/NgZvMYFDHIQsyDkP17ZykQK/PmfzZonu6nfBLUPVq+StBEoc7ueC/FDjPR0KoO0sQTLRU1dqaIuwHOVU3nZRTxuw4e2YieAiAiMtRQsaMY99YxMt4hNZlzLbjLmXQQ06aNPKuYnee17ePP9PQB3adD1fTBByMlqQI+Nrv1rQafVnxijlfjam6K0sqvFpn0QIydDsVUoyC/M0OjhtbXUlzyCLpqLyg+Hxz6M68H7TmDuf+3g8+yu/0WHbgwPJlEZWk445M+U2yk2HBnEKplo3kXLWWwhSKcH1AgG/VhkqYcyEx6wIDAQAB"
+}
