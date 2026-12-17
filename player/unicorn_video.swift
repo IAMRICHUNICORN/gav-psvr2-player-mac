@@ -18,6 +18,14 @@ final class UnicornVideo {
     private var eof = false
 
     private var displayed = 0
+    private var lastOutputFPS: Double?
+
+    // Snapshot only when diagnostics are visible. All queue state is locked.
+    func diagnostics() -> (fps: Double?, queued: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (lastOutputFPS, frames.count)
+    }
     private var reportTime = CACurrentMediaTime()
 
     init?(url: URL, force: Bool) {
@@ -138,6 +146,7 @@ final class UnicornVideo {
                 Double(displayed) /
                 (now - reportTime)
 
+            lastOutputFPS = fps
             print(
                 "[libav] videoFPS=\(fps) " +
                 "queue=\(frames.count)"
