@@ -1,4 +1,4 @@
-> **Browser Lab experiment (0.6.0):** see [Brave integration and installation](browser-extension/README.md). The underlying 0.5.1 baseline remains described below. This branch is not a stable release.
+> **Browser Lab 0.6.1 (experimental MSE relay):** see [installation, quality contract, limitations and tests](browser-extension/README.md). This separate candidate adds live original compressed fragmented MP4 handoff to libav while retaining Brave audio. The underlying 0.5.1 baseline remains described below. Not a stable release; macOS/PSVR2 validation is pending.
 
 # UNICORN VR Player 0.5.1 (development candidate) for macOS and PSVR2
 

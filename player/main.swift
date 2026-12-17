@@ -707,6 +707,54 @@ struct Uniforms {
 
 final class VideoSource {
     private var unicornVideo: UnicornVideo?
+    private var streamDirectory: URL?
+    var isBrowserStream: Bool { streamDirectory != nil }
+    private var lastClockRead = 0.0
+    private var clockSnapshot: (time: Double, rate: Double, paused: Bool, updated: Double)?
+    private var streamEnded = false
+    private var streamOpenedAt = Date().timeIntervalSince1970
+    private var expectedStreamWidth = 0
+    private var expectedStreamHeight = 0
+
+    // Browser remains the audio master; the native decoder receives only the
+    // original compressed MP4 stream. Local playback initializer is unchanged.
+    init(stream decoder: UnicornVideo, directory: URL, device: MTLDevice) {
+        url = URL(fileURLWithPath: "/Browser-MSE.mp4")
+        streamDirectory = directory
+        unicornVideo = decoder
+        player = AVPlayer()
+        output = Self.makeOutput(attempt: 0)
+        sourceInfo = "MSE original compressed video · Brave audio clock"
+        CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
+    }
+
+    private func browserClock() -> Double? {
+        guard let directory = streamDirectory else { return nil }
+        let now = Date().timeIntervalSince1970
+        if now - lastClockRead >= 0.08 {
+            lastClockRead = now
+            if let data = try? Data(contentsOf: directory.appendingPathComponent("clock.json")),
+               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let time = fields["time"] as? Double, let rate = fields["rate"] as? Double,
+               let paused = fields["paused"] as? Bool, let updated = fields["updated"] as? Double {
+                clockSnapshot = (time, rate, paused, updated)
+                if let w = fields["width"] as? Int, let h = fields["height"] as? Int {
+                    expectedStreamWidth = w
+                    expectedStreamHeight = h
+                    sourceInfo = "MSE · \(w)×\(h) · original compressed video"
+                }
+            }
+        }
+        guard let clock = clockSnapshot, now - clock.updated < 2 else {
+            if !streamEnded && (clockSnapshot != nil || now-streamOpenedAt > 3) {
+                streamEnded = true
+                DispatchQueue.main.async { [weak self] in self?.onEnd?() }
+            }
+            return nil
+        }
+        return max(0, clock.time + (clock.paused ? 0 : min(0.25, max(0, now-clock.updated))*clock.rate))
+    }
+
     private(set) var sourceInfo = "Reading track metadata…"
     private(set) var decodedWidth = 0
     private(set) var decodedHeight = 0
@@ -889,6 +937,7 @@ final class VideoSource {
     private var saveTimer: Timer?
 
     func savePosition() {
+        guard !isBrowserStream else { return }
         guard let item = player.currentItem, item.duration.isNumeric else { return }
         let t = player.currentTime().seconds
         let d = item.duration.seconds
@@ -991,6 +1040,9 @@ final class VideoSource {
 
     // Explicit stop when replacing the file
     func stop() {
+        if let directory = streamDirectory {
+            _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
+        }
         unicornVideo?.stop()
         unicornVideo = nil
         savePosition()
@@ -1138,9 +1190,17 @@ final class VideoSource {
         let pbCandidate: CVPixelBuffer?
 
         if let unicornVideo {
-            pbCandidate = unicornVideo.frame(
-                at: player.currentTime().seconds
-            )
+            if isBrowserStream {
+                guard let clock = browserClock() else { return }
+                pbCandidate = unicornVideo.frame(at: clock)
+                if pbCandidate == nil && unicornVideo.streamDrained && !streamEnded {
+                    streamEnded = true
+                    print("[mse] decoder ended or failed")
+                    DispatchQueue.main.async { [weak self] in self?.onEnd?() }
+                }
+            } else {
+                pbCandidate = unicornVideo.frame(at: player.currentTime().seconds)
+            }
         } else {
             let t = output.itemTime(
                 forHostTime: CACurrentMediaTime()
@@ -1166,6 +1226,15 @@ final class VideoSource {
         let format = CVPixelBufferGetPixelFormatType(pb)
         decodedWidth = CVPixelBufferGetWidth(pb)
         decodedHeight = CVPixelBufferGetHeight(pb)
+        if isBrowserStream && expectedStreamWidth > 0 &&
+            (decodedWidth != expectedStreamWidth || decodedHeight != expectedStreamHeight) {
+            if !streamEnded {
+                streamEnded = true
+                print("[mse] decoded size differs from browser source; stopping rather than reducing quality")
+                DispatchQueue.main.async { [weak self] in self?.onEnd?() }
+            }
+            return
+        }
         decodedFormat = format
         let tenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
@@ -1540,14 +1609,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         let report = lines.joined(separator: "\n") + "\n"
         benchmarkReportText = report
         let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser-Benchmark-latest.txt")
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser061-Benchmark-latest.txt")
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try report.write(to: url, atomically: true, encoding: .utf8)
             benchmarkReportURL = url
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
             let archive = url.deletingLastPathComponent()
-                .appendingPathComponent("UNICORN-VR-Browser-Benchmark-\(stamp)-\(run.smooth ? "smooth" : "normal").txt")
+                .appendingPathComponent("UNICORN-VR-Browser061-Benchmark-\(stamp)-\(run.smooth ? "smooth" : "normal").txt")
             try? report.write(to: archive, atomically: true, encoding: .utf8)
             benchmarkStatus = String(format: "Done · %.1f renderer fps", avg)
         } catch {
@@ -2464,6 +2533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // that started the app
     private var videoURL: URL?
     private var pendingBraveRequest: URL?
+    private var pendingMSE: URL?
     private var browserPlayback = false
     private var browserStatus = "Ready"
 
@@ -2474,7 +2544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // "Open With", a drop on the Dock icon, `open -a PSVR2Player file`
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first else { return }
-        if url.scheme == "unicornvr06" {
+        if url.scheme == "unicornvr061" {
             if renderer == nil || window == nil { pendingBraveRequest = url }
             else { acceptBraveRequest(url) }
             return
@@ -2760,7 +2830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let win = NSWindow(
             contentRect: frame, styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered, defer: false, screen: deskScreen)
-        win.title = "UNICORN VR Player — Remote"
+        win.title = "UNICORN VR Browser Lab 0.6.1 — Remote"
         win.isReleasedWhenClosed = false
         // The remote's close button quits the whole player — same as the Q key
         NotificationCenter.default.addObserver(
@@ -2901,7 +2971,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openBenchmarkReport() {
         let saved = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser-Benchmark-latest.txt")
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser061-Benchmark-latest.txt")
         let current = renderer?.benchmarkReportText
         let previous = try? String(contentsOf: saved, encoding: .utf8)
         let status = renderer?.benchmarkStatus ?? "Not started"
@@ -2916,7 +2986,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openPlayerLog() {
         let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser.log")
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser061.log")
         var output = "No player log found at \(url.path)"
         do {
             let file = try FileHandle(forReadingFrom: url)
@@ -2998,7 +3068,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pos = Self.timeText(v.player.currentTime().seconds)
                 dur = Self.timeText(item.duration.seconds)
             }
-            set("pos", "\(pos) / \(dur) · \(v.player.rate == 0 ? "paused" : "playing")")
+            set("pos", v.isBrowserStream ? "Brave controls playback" : "\(pos) / \(dur) · \(v.player.rate == 0 ? "paused" : "playing")")
             set("vol", v.deviceVolume().map { "\(Int($0 * 100))% (headset)" }
                 ?? "\(Int(v.player.volume * 100))%")
         } else {
@@ -3009,7 +3079,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set("rate", String(format: "%g×", r.playbackRate))
         smoothButton?.state = r.smoothPacing ? .on : .off
         set("benchmark", r.benchmarkStatus)
-        set("browser", browserStatus)
+        set("browser", r.video?.isBrowserStream == true ? "MSE · " + (r.video?.decodedInfo ?? "") : browserStatus)
 
         let cfg = r.config
         set("proj", cfg.projection.label)
@@ -3061,7 +3131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.renderer.overlay?.showOSD(
                     "Window \"\(name)\" opened on the headset screen (see log)", duration: 6)
                 print("[sweeper] Window \"\(name)\" is on the headset screen. For auto-move, grant access:")
-                print("[sweeper] Settings → Privacy & Security → Accessibility → \"+\" → UNICORN VR Browser Lab.app")
+                print("[sweeper] Settings → Privacy & Security → Accessibility → \"+\" → UNICORN VR Browser Lab 0.6.1.app")
             }
         }
         sweeper.start()
@@ -3089,7 +3159,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Entering browser mode is explicit; screen capture consent is requested on
     // the desktop Remote before changing the scene or stopping local playback.
+    private func cancelPendingMSE() {
+        if let directory = pendingMSE {
+            _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
+        }
+        pendingMSE = nil
+    }
+
     @objc func toggleBraveFromRemote() {
+        cancelPendingMSE()
         guard let r = renderer else { return }
         if r.braveMode {
             r.braveMode = false
@@ -3105,6 +3183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func enterBrave() {
+        cancelPendingMSE()
         guard let r = renderer else { return }
         if !CGPreflightScreenCaptureAccess() {
             NSApp.activate(ignoringOtherApps: true)
@@ -3147,14 +3226,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let identifier = UUID(uuidString: request.lastPathComponent),
               let r = renderer else { return }
         let base = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/UNICORN VR Browser/requests")
+            .appendingPathComponent("Library/Application Support/UNICORN VR Browser 061/requests")
         let file = base.appendingPathComponent(identifier.uuidString.lowercased() + ".json")
         guard let data = try? Data(contentsOf: file), data.count < 8192,
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let path = info["path"] as? String,
               let created = info["created"] as? Double else { return }
         try? FileManager.default.removeItem(at: file)
-        guard abs(Date().timeIntervalSince1970 - created) < 120,
+        guard abs(Date().timeIntervalSince1970 - created) < 120 else { return }
+        if info["mode"] as? String == "mse" {
+            acceptMSE(info)
+            return
+        }
+        guard let path = info["path"] as? String,
               ["mp4", "m4v", "mov"].contains(URL(fileURLWithPath: path).pathExtension.lowercased()),
               path.hasPrefix("/"), !path.contains("\n") else { return }
         guard r.braveMode else {
@@ -3192,7 +3275,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controlWindow?.makeKeyAndOrderFront(nil)
     }
 
+    private func acceptMSE(_ info: [String: Any]) {
+        guard let session = info["session"] as? String,
+              let identifier = UUID(uuidString: session),
+              session == identifier.uuidString.lowercased(),
+              let port = info["port"] as? Int, (1024...65535).contains(port),
+              let url = URL(string: "http://127.0.0.1:\(port)/\(session)/video.mp4"),
+              let r = renderer else { return }
+        let directory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/UNICORN VR Browser 061/sessions")
+            .appendingPathComponent(session)
+        guard r.braveMode else {
+            browserStatus = "Open Brave in VR first, then arm MSE again"
+            _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
+            return
+        }
+        cancelPendingMSE()
+        pendingMSE = directory
+        browserStatus = "MSE: opening native decoder…"
+        // FFmpeg may wait for enough segments to probe. Never block AppKit or
+        // the headset renderer while opening a network input.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let decoder = UnicornVideo(url: url, force: true, streaming: true)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingMSE == directory, let r = self.renderer, r.braveMode else {
+                    decoder?.stop()
+                    return
+                }
+                self.pendingMSE = nil
+                guard let decoder else {
+                    self.browserStatus = "MSE decoder could not open source"
+                    _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
+                    return
+                }
+                r.braveCapture?.stop()
+                r.braveMode = false
+                r.video?.stop()
+                let source = VideoSource(stream: decoder, directory: directory, device: r.device)
+                r.video = source
+                r.overlay?.hide()
+                r.overlay?.captureEnabled = false
+                r.detection = PlaybackConfig.detect(from: "Browser-MSE.mp4")
+                r.config = r.detection.config
+                // Stream projection is chosen explicitly with F/G; do not assume every 2:1 clip is VR.
+                self.browserPlayback = true
+                self.browserStatus = "MSE native · Brave audio/controls · F/G · Y returns"
+                r.onReturnToBrave = { [weak self] in self?.enterBrave() }
+                source.onEnd = { [weak self] in self?.enterBrave() }
+                self.controlWindow?.makeKeyAndOrderFront(nil)
+                print("[mse] original compressed relay opened; browser clock")
+            }
+        }
+    }
+
     func loadVideo(_ url: URL) {
+        cancelPendingMSE()
         guard let renderer else { return }
         if renderer.braveMode {
             renderer.braveMode = false
@@ -3306,6 +3443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelPendingMSE()
         renderer?.braveCapture?.stop(forgetWindow: true)
         remuxer?.cancel(wait: true)
         renderer?.video?.savePosition()
@@ -3313,6 +3451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let link = cvLink {
             CVDisplayLinkStop(link)
         }
+        if renderer?.video?.isBrowserStream == true { renderer?.video?.stop() }
         // Camera shutdown runs in the background — let it finish before the
         // device is closed
         renderer?.passthrough?.stopAndWait()
@@ -3326,9 +3465,9 @@ setbuf(stdout, nil)
 setbuf(stderr, nil)
 
 // Launched from Finder/Dock: no terminal, so write the log to a file.
-// Watch it: tail -f ~/Library/Logs/UNICORN-VR-Browser.log or the Console app
+// Watch it: tail -f ~/Library/Logs/UNICORN-VR-Browser061.log or the Console app
 if isatty(STDOUT_FILENO) == 0 {
-    let logPath = ("~/Library/Logs/UNICORN-VR-Browser.log" as NSString).expandingTildeInPath
+    let logPath = ("~/Library/Logs/UNICORN-VR-Browser061.log" as NSString).expandingTildeInPath
     // One descriptor shared by both streams: two separate opens keep separate
     // offsets, and stdout would overwrite the C core's stderr lines
     let fd = open(logPath, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0o644)

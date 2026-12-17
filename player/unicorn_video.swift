@@ -6,6 +6,7 @@ import QuartzCore
 
 final class UnicornVideo {
     private let decoder: OpaquePointer
+    private let streaming: Bool
     private let lock = NSCondition()
 
     private var frames:
@@ -28,9 +29,16 @@ final class UnicornVideo {
         return (lastOutputFPS, frames.count, totalOutputFrames)
     }
     private var reportTime = CACurrentMediaTime()
+    var streamDrained: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return streaming && eof && frames.isEmpty
+    }
 
-    init?(url: URL, force: Bool) {
-        guard let handle = url.path.withCString({
+    init?(url: URL, force: Bool, streaming: Bool = false) {
+        self.streaming = streaming
+        let input = streaming ? url.absoluteString : url.path
+        guard let handle = input.withCString({
             uvr_open($0, force ? 1 : 0)
         }) else {
             return nil
@@ -117,12 +125,12 @@ final class UnicornVideo {
 
         if stopped { return nil }
 
-        if let last = lastClock {
+        if !streaming, let last = lastClock {
             if time < last - 0.1 ||
                time > last + 0.8 {
                 requestSeek(time)
             }
-        } else if time > 0.8 {
+        } else if !streaming && lastClock == nil && time > 0.8 {
             requestSeek(time)
         }
 
@@ -180,3 +188,4 @@ final class UnicornVideo {
         lock.unlock()
     }
 }
+

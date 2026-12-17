@@ -1,96 +1,138 @@
-# UNICORN VR Browser Lab 0.6.0 — experimental
+# UNICORN VR Browser Lab 0.6.1 — native MSE relay (experimental)
 
-**Not a replacement for 0.4.1 stable or 0.5.1.** Separate app name, bundle
-identifier, and installation path. This prototype has not been compiled on
-macOS or tested on a physical PS VR2 yet.
+Separate branch, app, bundle ID, extension ID, native host and data paths.
+0.6.0 / 0.5.1 and upstream PR #7 remain unchanged. This source candidate has
+not been built on macOS or validated on a physical PSVR2.
 
-## What it does
+## Quality contract
 
-- Uses the actual Brave Browser, with its normal profile, Shields, tabs and
-  current page. ScreenCaptureKit captures a single real window, not the desktop.
-- The player renders that window as a mono virtual screen with existing head
-  tracking and lens correction; the physical mouse and keyboard operate the
-  actual Brave window on the Mac. No input injection or Accessibility access
-  is added by Browser Lab. Keep the chosen Brave window visible on a normal
-  monitor. A minimized/closed window may be unavailable.
-- The extension sends an explicitly selected **direct MP4/M4V/MOV** to
-  Brave's own download manager. It does not intercept requests, copy cookies,
-  or change Shields. On completion the native messaging host requests local
-  playback; the file remains in the browser's UNICORN-VR download folder.
-- Capture stops during native libav/AVFoundation playback, and resumes with
-  the same window ID on **Y** (player focused), the Remote button, Stop
-  (where supported), or end of file. Browser tab, page and session remain open.
-  Browser mode uses the Mac's normal audio output; choose PS VR2 in macOS
-  Sound settings if needed.
-- Existing F/G projection and stereo controls, C chromatic correction,
-  X Smooth Mode, Z Video Info and K benchmark are retained for video playback.
-  No rescaling/re-encoding of the downloaded video is performed.
-
-## Limitations
-
-This is a **download-then-play** prototype, not live streaming. It accepts a
-direct file URL ending in MP4/M4V/MOV (including query parameters). The browser
-handles authentication according to its own downloads policy; sites that
-require other request context may fail. Embedded cross-origin frames, blob/MSE
-streams, HLS, DASH, DRM, arbitrary web pages and controller-based input are
-not supported. Only one selected Brave window is captured, and its initial
-capture dimensions are capped at 2560×1600; window resize/reselection requires
-exiting and re-entering browser mode. Capture may omit separate popups, menus
-or protected content. Native fullscreen loading, window focus and TCC
-permission behavior must be verified on macOS.
+- For compatible, explicitly authorized unprotected MSE fragmented MP4 video,
+  relay the original compressed video bytes as the browser receives them.
+  No screen capture, video encoding, spatial downscale or bitrate conversion
+  in this playback route. The native FFmpeg/libav decoder uses existing
+  CoreVideo/Metal rendering and preserves nominal source frame dimensions.
+- Fail on a browser-reported resolution change instead of silently switching
+  to a lower resolution. If decoded dimensions differ from the browser's
+  reported video dimensions, stop. The browser still chooses its adaptive
+  representation; set maximum source quality in the site's player first.
+- Original-resolution decoding does not mean pixel-identical color rendering:
+  the original decoder still converts to NV12/P010, and display projection,
+  color/HDR handling and optical correction retain existing limitations.
+- No automatic fallback to window capture for VR video. Browser window capture
+  remains available explicitly for ordinary 2D navigation.
 
 ## Install on your Mac
 
-Requirements: Apple Silicon macOS 13 or later, Command Line Tools, Homebrew
-`ffmpeg` and `libusb`, Python 3, Brave Browser. Quit any running PSVR2 player
-before testing; do not run two headset renderers simultaneously.
+Apple Silicon macOS 13+, Command Line Tools, Homebrew FFmpeg and libusb,
+Python 3, Brave, PSVR2 via powered Sony PC adapter. Quit other VR players
+first; two renderers must not use the headset simultaneously.
 
-From the root of this branch run:
-
+From the root of this branch:
 ```bash
 bash browser-extension/install-macos.sh
 ```
 
-The installer builds the app and installs it at
-`~/Applications/UNICORN VR Browser Lab.app`. The app signed ad hoc is intended
-for development only; no system signing settings are changed. It installs the
-native host only in the current user's Brave profile support directory.
-Nothing writes to the original player's app or branch.
+This creates `~/Applications/UNICORN VR Browser Lab 0.6.1.app` and
+`~/Library/Application Support/UNICORN VR Browser 061/`. The app uses
+ad-hoc signing and Homebrew libraries. It does not replace 0.6.0.
+Disable the old Brave extension while testing 0.6.1 (do not delete it).
+In `brave://extensions` enable Developer mode, choose **Load unpacked** and
+select:
+```
+~/Library/Application Support/UNICORN VR Browser 061/extension
+```
+Expected extension ID: `fmeidaaaafheabajnogaieenjojabchh`.
+Pin **UNICORN VR 0.6.1 — Play in VR**. 
 
-In Brave's `brave://extensions`, enable Developer mode and choose **Load
-unpacked**. Select **~/Library/Application Support/UNICORN VR Browser/extension**.
-The expected ID is `lbfobidiiedpdnldbdjefhoafogkphnc`. Pin the extension icon. This manual browser step
-is intentional; the installer does not modify Brave's profile or security
-preferences to enable extensions.
+## First physical test (MSE)
 
-## Test in order
+1. Select the PSVR2 extended display, 120 Hz; open Brave and the **0.6.1**
+   app. Click **Brave in VR / return (Y)** in the Remote. Grant macOS
+   Screen Recording permission if prompted; a restart may be needed.
+2. On a permitted unprotected MSE MP4 video page, right-click the page and
+   select **UNICORN VR: arm MSE (reload page)** (possibly inside the
+   extension context-menu submenu). Grant temporary access to that site.
+   The page reloads intentionally: the relay must receive the initialization
+   segment from the beginning. No site URL, cookie, access token or request
+   headers are sent to the native host.
+3. Start the intended video and choose its highest source quality. The
+   badge **ARM** means armed; **VR** means native playback was requested,
+   not that decoding or headset rendering has been verified. In the Remote,
+   verify **MSE**, the actual decoded width/height, and the log
+   `~/Library/Logs/UNICORN-VR-Browser061.log`. Use **F/G** in the focused
+   Remote to select VR180/SBS or other correct projection/stereo.
+4. Brave continues playing sound and supplies its media clock. Choose
+   PS VR2 in macOS Sound if necessary; play/pause and volume are controlled
+   in Brave for this experimental mode. The original Brave window remains
+   open. Headset playback has no independent seek, auto-pause or benchmark
+   support for MSE yet. Seeking or changing video source/size ends the relay.
+5. Click the Remote's Brave return button, or press Y while the Remote is
+   focused (not while typing in Brave). This stops the relay and returns to
+   the 2D browser view. Do not expect the Y key to work globally in Brave.
+   Clicking the MSE context-menu action again also stops an armed relay.
+6. Verify ordinary local video playback and previous direct MP4/MOV handoff
+   independently. For a direct file, click the extension icon or use the
+   original **Play video in UNICORN VR** context-menu action; that path
+   still uses download-then-play, without re-encoding.
 
-1. Turn on PSVR2, use Extended display (not mirroring), open Brave on the Mac
-   and open Browser Lab. On desktop Remote choose **Brave in VR / return (Y)**.
-   Resolve the standard macOS Screen Recording permission on the Mac; if
-   macOS requires restart, quit and reopen Browser Lab. No new custom
-   permission screen or Full Disk Access is required. Do not approve screen
-   recording for unknown applications.
-2. Check that the ordinary Brave window appears in the headset, its text is
-   readable, and that mouse, click, scroll, keyboard, tabs and Shields work.
-3. On a permitted direct MP4 link or page with a direct HTML5 video, select
-   the extension icon or the context-menu action **Play video in UNICORN VR**.
-   Badge DL means download pending, VR means that native handoff was requested
-   (not proof playback started), ERR means failure. See Brave downloads and
-   the extension service-worker console for errors. The sandbox-free app may
-   ask the normal macOS Downloads permission; approve on the Mac if desired.
-4. Once playback begins, use existing F/G if the projection is not recognized.
-   Press Y while the Remote is focused or click the Remote's Brave button.
-   Check the same Brave tab appears. Repeat and check end-of-file return.
-5. Verify local H.264 and AV1 files, X/Z/K and 120 Hz rendering. Quit Browser
-   Lab and open the stable app if the prototype fails.
+## Architecture and current boundaries
 
-The separate log is `~/Library/Logs/UNICORN-VR-Browser.log`.
+Explicit, temporary per-site permission registers document-start scripts.
+The MAIN-world script observes original video/mp4 SourceBuffer additions
+and appendBuffer inputs for one MediaSource, checks that the current sole
+blob video is attached to it, and stops on detected encryption, seek, codec
+switch or multiple video buffers. The isolated relay sends bounded chunks
+through Native Messaging. A private temporary 1 GiB maximum spool and
+loopback-only HTTP server (random session path) feed libav sequentially. The
+player's existing six-frame queue uses the sampled Brave clock; no screen
+capture in MSE playback. A short startup lag and continued browser decoding
+are expected. A local seekable file path and network MSE path remain separate.
+The browser's session and Shields are not modified.
+
+Scope: first unprotected fragmented MP4 video SourceBuffer in the top-level
+document using main-thread MSE with a normal object URL. Both combined
+audio/video MP4 and a video-only MP4 SourceBuffer are candidates; Brave
+handles audio. Cross-origin embedded video, worker-based MSE, WebM MSE,
+multiple simultaneous video buffers, track switches, discontinuities,
+standalone raw HLS/DASH manifest URLs, WebRTC and DRM playback are not
+implemented/tested. HLS or DASH sites may work if they deliver compatible
+fMP4 via this MSE path. Do not infer DRM absence from an EME flag alone;
+protected or otherwise unauthorized content is unsupported. Never bypass
+access controls. The conservative initial and fragment encryption-marker
+checks can reject valid media and are not a complete DRM detector.
+
+The temporary spool is removed on normal stop; an abnormal process kill
+may leave one private session directory. The host prunes inactive sessions
+older than 24h on future start. Never log media URLs, cookies, tokens or
+request headers. No public listener or remote data transfer. The host
+rejects oversize messages and aborts on queue/storage caps instead of losing
+bytes silently. A page is untrusted; only enable on sites where local
+playback is authorized. Do not enable on unrelated pages.
+
+## Automated checks
+
+```bash
+python3 browser-extension/test_relay.py -v
+node --check browser-extension/background.js
+node --check browser-extension/mse-main.js
+node --check browser-extension/mse-relay.js
+bash -n browser-extension/install-macos.sh
+```
+
+Linux test: synthetic 4320×2160 60fps H.264 fragmented MP4, byte-identical
+relay output and successful loopback ffprobe with the original codec,
+dimensions and nominal frame rate. Also tested size-change rejection,
+conservative encrypted-init rejection and spool cleanup. JavaScript syntax,
+Python syntax, shell syntax and plist/manifest parses validated. No claim
+of real-time 4K60 throughput or tested audio synchronization on Apple
+Silicon. Brave's permissions/registration, native messaging, macOS build,
+Metal steady playback, real headset fps/drop rates, end/restart and
+return behavior still need physical testing.
 
 ## Rollback
 
-Quit Browser Lab. Remove its unpacked extension from Brave, delete its app
-and (optionally) the `local.unicorn.vrplayer.browserlab.json` manifest under
-Brave's NativeMessagingHosts directory and the UNICORN VR Browser Application
-Support directory. Do not delete the original app, browser profile or
-downloaded videos. No change is made to 0.4.1, 0.5.1, or upstream PR #7.
+Quit 0.6.1, disable its unpacked extension, and open the existing
+0.6.0/0.5.1 app. If desired remove only the versioned app, its own extension
+and native host manifest `local.unicorn.vrplayer.browserlab061.json`, and
+its own support directory after checking for active processes. The previous
+app/extension, original repo branches and downloaded files are preserved.

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "UNICORN VR — Play in VR",
-  "version": "0.1.0",
-  "description": "Send a direct video download to UNICORN VR Browser Lab.",
+  "name": "UNICORN VR 0.6.1 \u2014 Play in VR",
+  "version": "0.6.1",
+  "description": "Native original-quality MSE video relay and direct file handoff.",
   "permissions": [
     "activeTab",
     "scripting",
@@ -17,5 +17,9 @@
   "action": {
     "default_title": "Play video in UNICORN VR"
   },
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlnOfH4qudT74Ju9NtZXQxt9Em191z1Pd3T20S1/NgZvMYFDHIQsyDkP17ZykQK/PmfzZonu6nfBLUPVq+StBEoc7ueC/FDjPR0KoO0sQTLRU1dqaIuwHOVU3nZRTxuw4e2YieAiAiMtRQsaMY99YxMt4hNZlzLbjLmXQQ06aNPKuYnee17ePP9PQB3adD1fTBByMlqQI+Nrv1rQafVnxijlfjam6K0sqvFpn0QIydDsVUoyC/M0OjhtbXUlzyCLpqLyg+Hxz6M68H7TmDuf+3g8+yu/0WHbgwPJlEZWk445M+U2yk2HBnEKplo3kXLWWwhSKcH1AgG/VhkqYcyEx6wIDAQAB"
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApk0KdgBLNI+s8OCWAR+V97dniHEQBg+//+fPuAqGqZguG5IkpM5KKrzKobIgthQ4bY1LRdxx7UpcVDoUeQ6ZnIZ6q98D9AnFOV21DE5Zsjdm35bHfAuPu51biHu2LYFIoBZQGtYicnuVW2N4aOkqA+X9mLLDL5mvVyW5CpGfwkReR7bPl6YDb0spFdTgJr3qXaa6MxS0gzoJV2AFcWQx4LupLCICevCjhcxN5U1/+9ZWyV7U480WTjY+/89JA7pW05Xqt+04Cbj8/I+8VqcTjZUmMy90Sx5rMq/cydMGjuUWKhal52o4v9JHSWFEtqvE0NxZJivnt4joYyPrDrVxWwIDAQAB",
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ]
 }

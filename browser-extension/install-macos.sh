@@ -2,12 +2,12 @@
 # Repeatable user-local installation; does not replace stable UNICORN VR.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$HOME/Applications/UNICORN VR Browser Lab.app"
-BASE="$HOME/Library/Application Support/UNICORN VR Browser"
+APP="$HOME/Applications/UNICORN VR Browser Lab 0.6.1.app"
+BASE="$HOME/Library/Application Support/UNICORN VR Browser 061"
 HOSTS="$HOME/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts"
 PYTHON="$(command -v python3)"
 if [ "$(uname -s)" != Darwin ]; then echo "macOS required"; exit 1; fi
-if pgrep -f 'UNICORN VR Browser Lab[.]app/Contents/MacOS/psvr2player' >/dev/null; then
+if pgrep -f 'UNICORN VR Browser Lab 0[.]6[.]1[.]app/Contents/MacOS/psvr2player' >/dev/null; then
     echo "Quit Browser Lab, then run this installer again."; exit 1
 fi
 brew list --versions ffmpeg libusb
@@ -18,17 +18,17 @@ make -C "$ROOT/player" -j4
 mkdir -p "$HOME/Applications" "$BASE/extension" "$BASE/requests" "$HOSTS"
 chmod 700 "$BASE" "$BASE/requests"
 # Stage new application, verify signature, then replace only our experimental app.
-STAGE="$HOME/Applications/.UNICORN-VR-Browser-Lab-stage.app"
+STAGE="$HOME/Applications/.UNICORN-VR-Browser061-Lab-stage.app"
 rm -rf "$STAGE"
 ditto "$ROOT/player/PSVR2Player.app" "$STAGE"
 codesign --verify --deep --strict "$STAGE"
 if [ -e "$APP" ]; then
-    BACKUP="$HOME/Applications/.UNICORN-VR-Browser-Lab-previous.app"
+    BACKUP="$HOME/Applications/.UNICORN-VR-Browser061-Lab-previous.app"
     rm -rf "$BACKUP"
     mv "$APP" "$BACKUP"
 fi
 mv "$STAGE" "$APP"
-cp "$ROOT/browser-extension/manifest.json" "$ROOT/browser-extension/background.js" "$BASE/extension/"
+cp "$ROOT/browser-extension/manifest.json" "$ROOT/browser-extension/background.js" "$ROOT/browser-extension/mse-main.js" "$ROOT/browser-extension/mse-relay.js" "$BASE/extension/"
 cp "$ROOT/browser-extension/native_host.py" "$BASE/native_host.py"
 # Explicit interpreter path; Brave may launch native hosts with a short PATH.
 "$PYTHON" - "$BASE" "$HOSTS" "$PYTHON" <<'PY'
@@ -39,11 +39,11 @@ launcher = base / "native-host"
 launcher.write_text("#!/bin/sh\nexec " + shlex.quote(python) + " " + shlex.quote(str(base / "native_host.py")) + "\n")
 launcher.chmod(0o700)
 manifest = {
-    "name": "local.unicorn.vrplayer.browserlab",
+    "name": "local.unicorn.vrplayer.browserlab061",
     "description": "UNICORN VR browser handoff",
     "path": str(launcher),
     "type": "stdio",
-    "allowed_origins": ["chrome-extension://lbfobidiiedpdnldbdjefhoafogkphnc/"],
+    "allowed_origins": ["chrome-extension://fmeidaaaafheabajnogaieenjojabchh/"],
 }
 target = hosts / (manifest["name"] + ".json")
 target.write_text(json.dumps(manifest, indent=2) + "\n")
@@ -52,5 +52,5 @@ PY
 echo "Installed: $APP"
 echo "In Brave open brave://extensions, enable Developer mode, Load unpacked:"
 echo "$BASE/extension"
-echo "Extension ID: lbfobidiiedpdnldbdjefhoafogkphnc"
+echo "Extension ID: fmeidaaaafheabajnogaieenjojabchh"
 open -a "Brave Browser" "brave://extensions/"
