@@ -707,6 +707,42 @@ struct Uniforms {
 
 final class VideoSource {
     private var unicornVideo: UnicornVideo?
+    private(set) var sourceInfo = "Reading track metadata…"
+    private(set) var decodedWidth = 0
+    private(set) var decodedHeight = 0
+    private(set) var decodedFormat: OSType = 0
+
+    var backendLabel: String {
+        unicornVideo == nil ? "AVFoundation" : "FFmpeg / libav (software)"
+    }
+
+    var decodedInfo: String {
+        guard decodedWidth > 0 else { return "Waiting for first frame…" }
+        let format = decodedFormat
+        let code = String(bytes: [24, 16, 8, 0].map {
+            UInt8(truncatingIfNeeded: format >> $0)
+        }, encoding: .ascii) ?? "?"
+        if format == kCVPixelFormatType_32BGRA {
+            return "\(decodedWidth)×\(decodedHeight) · BGRA"
+        }
+        let tenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let eightBit = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        guard tenBit || eightBit else {
+            return "\(decodedWidth)×\(decodedHeight) · \(code)"
+        }
+        return "\(decodedWidth)×\(decodedHeight) · \(code) · "
+            + "\(tenBit ? "10" : "8")-bit · "
+            + "\(fullRange ? "full" : "limited") · \(bt2020 ? "BT.2020" : "BT.709")"
+    }
+
+    var frameQueueInfo: String {
+        guard let native = unicornVideo else { return "Frame queue: managed by AVFoundation" }
+        let stats = native.diagnostics()
+        let fps = stats.fps.map { String(format: "%.1f fps", $0) } ?? "warming up"
+        return "Video output: \(fps) · queue \(stats.queued)/6"
+    }
     let player: AVPlayer
     private var output: AVPlayerItemVideoOutput
     private var textureCache: CVMetalTextureCache?
@@ -861,11 +897,13 @@ final class VideoSource {
         Task {
             guard let tracks = try? await asset.loadTracks(withMediaType: .video),
                   let track = tracks.first else {
+                await MainActor.run { self.sourceInfo = "Track metadata unavailable" }
                 print("[video] No video track found")
                 return
             }
             let size = (try? await track.load(.naturalSize)) ?? .zero
             let fps = (try? await track.load(.nominalFrameRate)) ?? 0
+            let bitrate = (try? await track.load(.estimatedDataRate)) ?? 0
             let decodable = (try? await track.load(.isDecodable)) ?? false
             let playable = (try? await track.load(.isPlayable)) ?? false
             let formats = (try? await track.load(.formatDescriptions)) ?? []
@@ -901,9 +939,25 @@ final class VideoSource {
                 }
                 extra += ", layers: \(formats.count)"
             }
+            let codecLabel: String
+            switch codec.lowercased() {
+            case "avc1", "avc3": codecLabel = "H.264"
+            case "hvc1", "hev1": codecLabel = "HEVC"
+            case "av01": codecLabel = "AV1"
+            case "vp09": codecLabel = "VP9"
+            default: codecLabel = codec
+            }
+            let rateLabel = fps.isFinite && fps > 0 ? String(format: "%.2f fps", fps) : "fps unknown"
+            let bitLabel = bitrate.isFinite && bitrate > 0
+                ? String(format: "~%.1f Mb/s", Double(bitrate) / 1_000_000) : "bitrate unknown"
+            let width = size.width.isFinite ? Int(abs(size.width)) : 0
+            let height = size.height.isFinite ? Int(abs(size.height)) : 0
+            let dimensions = width > 0 && height > 0 ? "\(width)×\(height)" : "size unknown"
+            let sourceLabel = "\(codecLabel) · \(dimensions) · \(rateLabel) · \(bitLabel)"
             await MainActor.run { [projectionKind, viewPacking, multiview] in
+                self.sourceInfo = sourceLabel
                 self.onFormatMetadata?(projectionKind, viewPacking, multiview,
-                                       Int(size.width), Int(size.height))
+                                       width, height)
             }
 
             print("[video] Track: \(codec), \(Int(size.width))x\(Int(size.height)), "
@@ -1103,6 +1157,9 @@ final class VideoSource {
         gotAnyFrame = true
 
         let format = CVPixelBufferGetPixelFormatType(pb)
+        decodedWidth = CVPixelBufferGetWidth(pb)
+        decodedHeight = CVPixelBufferGetHeight(pb)
+        decodedFormat = format
         let tenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
         fullRange = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
@@ -1327,8 +1384,27 @@ final class Renderer: NSObject, MTKViewDelegate {
     private(set) var presentDelayPeriods = 1
     private var deepQueueFrames = 0
 
-    private let smoothPacing =
-        !CommandLine.arguments.contains("--normal-pacing")
+    private(set) var smoothPacing: Bool = {
+        let args = CommandLine.arguments
+        if args.contains("--normal-pacing") { return false }
+        if args.contains("--smooth") { return true }
+        return UserDefaults.standard.object(forKey: "smoothPacing") as? Bool ?? true
+    }()
+
+    func toggleSmoothPacing() {
+        smoothPacing.toggle()
+        UserDefaults.standard.set(smoothPacing, forKey: "smoothPacing")
+        deepQueueFrames = 0
+        lastQueueDrain = CACurrentMediaTime()
+        overlay?.redrawSoon()
+        if passthrough?.active != true {
+            overlay?.showOSD("Smooth Mode: \(smoothPacing ? "ON" : "OFF")")
+        }
+        print("[pacing] Smooth Mode: \(smoothPacing ? "ON" : "OFF")")
+    }
+
+    private(set) var renderStatsLabel = "Waiting for renderer statistics…"
+    private(set) var renderTimingLabel = "Waiting for timing statistics…"
 
     private var statDrawableWait = 0.0
     private var statDrawableMax = 0.0
@@ -1825,6 +1901,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             let fps = Double(statFrames) / (now - statLastReport)
             let n = Double(max(statFrames, 1))
             let lat = Double(max(statLatCount, 1))
+            renderStatsLabel = String(format: "%.1f render fps / %.0f Hz · GPU %.2f ms",
+                                      fps, Double(panelHz), statGpuTime / n * 1000)
+            renderTimingLabel = String(format: "Max gap %.1f ms · misses %d (last ~2 s)",
+                                       statGapMax * 1000, statMissed)
             // cpu: main-thread time per frame avg/max; gap: longest interval
             // between frames; lat: pose sample -> scanout start avg (min..max);
             // out: presented time minus the display link's output time;
@@ -1894,6 +1974,13 @@ final class PlayerView: MTKView {
 
     override func keyDown(with event: NSEvent) {
         guard let r = renderer else { return }
+        if event.modifierFlags.contains(.command) {
+            if event.isARepeat { return }
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if key == "i" { r.overlay?.toggleVideoInfo(); return }
+            if key == "s" { r.toggleSmoothPacing(); return }
+            if key != "q" { return }
+        }
         switch event.keyCode {
         case 12, 53: // Q, Esc
             print("[player] quit")
@@ -2184,6 +2271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var controlWindow: NSWindow?
     // Value fields in the remote's table, by row identifier
     var controlValues: [String: NSTextField] = [:]
+    private var smoothButton: NSButton?
     var statusTimer: Timer?
     // MKV being remuxed before playback (one at a time)
     var remuxer: Remuxer?
@@ -2313,6 +2401,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Safety net: catch keys at the application level even if the window
         // on the headset display is not focused
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.modifierFlags.contains(.command),
+               !["i", "s", "q"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") {
+                return event
+            }
             view.keyDown(with: event)
             return nil
         }
@@ -2393,6 +2485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         print("[player] Controls: Space pause · R or headset Fn button — recenter · F projection · G stereo · V flip")
         print("[player]           ←/→ ±15s · ↑/↓ volume · 9/0 brightness · +/- fisheye FOV / screen size · Q quit")
+        print("[player]           ⌘I video info · ⌘S Smooth Mode")
         print("[player]           debug: P prediction · [/] lookahead · T lookahead mode · S scanout · C chromatic")
     }
 
@@ -2463,7 +2556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let deskScreen = NSScreen.screens.first {
             !$0.localizedName.localizedCaseInsensitiveContains("PS VR2")
         } ?? NSScreen.main!
-        let size = NSSize(width: 620, height: 624)
+        let size = NSSize(width: 620, height: 666)
         let frame = NSRect(
             x: deskScreen.visibleFrame.maxX - size.width - 24,
             y: deskScreen.visibleFrame.minY + 24,
@@ -2472,7 +2565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let win = NSWindow(
             contentRect: frame, styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered, defer: false, screen: deskScreen)
-        win.title = "GAV PSVR2 Player — Remote"
+        win.title = "UNICORN VR Player — Remote"
         win.isReleasedWhenClosed = false
         // The remote's close button quits the whole player — same as the Q key
         NotificationCenter.default.addObserver(
@@ -2522,6 +2615,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addRow("Position", id: "pos", key: "Space · ←/→")
         addRow("Volume", id: "vol", key: "↑/↓")
         addRow("Speed", id: "rate", key: "panel in headset")
+        let smooth = NSButton(checkboxWithTitle: "Smooth Mode (⌘S)", target: self,
+                              action: #selector(toggleSmoothFromRemote))
+        smoothButton = smooth
+        let info = NSButton(title: "Video Info (⌘I)", target: self,
+                            action: #selector(toggleInfoFromRemote))
+        grid.addRow(with: [label("Playback tools", color: .secondaryLabelColor), smooth, info])
         addHeader("Image")
         addRow("Projection", id: "proj", key: "F")
         addRow("Stereo", id: "stereo", key: "G")
@@ -2577,6 +2676,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func toggleSmoothFromRemote() {
+        renderer?.toggleSmoothPacing()
+        updateControlStatus()
+    }
+
+    @objc private func toggleInfoFromRemote() {
+        renderer?.overlay?.toggleVideoInfo()
+    }
+
     private static func timeText(_ seconds: Double) -> String {
         guard seconds.isFinite else { return "--:--" }
         let s = Int(seconds.rounded())
@@ -2608,6 +2716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             set("vol", "—")
         }
         set("rate", String(format: "%g×", r.playbackRate))
+        smoothButton?.state = r.smoothPacing ? .on : .off
 
         let cfg = r.config
         set("proj", cfg.projection.label)
