@@ -2665,68 +2665,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Our window is in the headset, so while waiting we open a helper window
     // on the regular monitor: the dialog will appear there too.
     private func showAccessHelper() {
+        guard let control = controlWindow else { return }
         window.level = .normal
-        guard accessHelperWindow == nil else { return }
-
-        let deskScreen = NSScreen.screens.first { !$0.localizedName.localizedCaseInsensitiveContains("PS VR2") }
-            ?? NSScreen.main!
-        let size = NSSize(width: 520, height: 150)
-        let frame = NSRect(
-            x: deskScreen.frame.midX - size.width / 2,
-            y: deskScreen.frame.midY - size.height / 2,
-            width: size.width, height: size.height)
-
-        let helper = NSWindow(
-            contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false,
-            screen: deskScreen)
-        helper.title = "GAV PSVR2 Player — Disk Access"
-        helper.level = .floating
-
-        let label = NSTextField(wrappingLabelWithString:
-            "Waiting for disk access.\n\n"
-            + "Allow access in the system prompt if it appeared. "
-            + "If there is no prompt, press the button below: \"Full Disk Access\" "
-            + "and the app folder will open. Add PSVR2Player.app with the \"+\" button, "
-            + "enable the toggle, then pick the disk again.")
-        label.frame = NSRect(x: 20, y: 60, width: size.width - 40, height: size.height - 76)
-        label.font = .systemFont(ofSize: 13)
-        helper.contentView?.addSubview(label)
-
-        let button = NSButton(title: "Open access settings", target: self,
-                              action: #selector(openFullDiskAccess))
-        button.frame = NSRect(x: 20, y: 16, width: 240, height: 32)
-        button.bezelStyle = .rounded
-        helper.contentView?.addSubview(button)
-
-        helper.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        accessHelperWindow = helper
-        print("[player] Access-waiting window opened on the monitor")
-    }
-
-    @objc private func openFullDiskAccess() {
-        if let url = URL(string:
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-            NSWorkspace.shared.open(url)
-        }
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-        print("[player] Full Disk Access → \"+\" → \(Bundle.main.bundleURL.path)")
+        control.makeKeyAndOrderFront(nil)
     }
 
     private func hideAccessHelper() {
-        if let helper = accessHelperWindow {
-            helper.orderOut(nil)
-            accessHelperWindow = nil
-        }
+        guard let control = controlWindow else { return }
         window.level = .mainMenu + 1
         window.orderFrontRegardless()
-        if let control = controlWindow {
+        if NSApp.isActive {
             control.makeKeyAndOrderFront(nil)
-        } else {
-            window.makeKeyAndOrderFront(nil)
-            if let view = playerView {
-                window.makeFirstResponder(view)
-            }
         }
     }
 

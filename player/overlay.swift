@@ -298,6 +298,9 @@ final class UIOverlay {
         pickerEntries = []
         metaCache.cancelPending() // thumbnails of the folder we left are no longer needed
         loading = true
+        releasedForDialog = false
+        releaseMouse()
+        onWindowLevelRequest?(false)
         loadStarted = CACurrentMediaTime()
         loadToken += 1
         let token = loadToken
@@ -318,9 +321,15 @@ final class UIOverlay {
 
             // Resolve symlinks: /Volumes/Macintosh HD points to /
             let target = dir.resolvingSymlinksInPath()
-            let contents = (try? FileManager.default.contentsOfDirectory(
-                at: target, includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles])) ?? []
+            let contents: [URL]
+            do {
+                contents = try FileManager.default.contentsOfDirectory(
+                    at: target, includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles])
+            } catch {
+                print("[picker] Directory error: \(error)")
+                contents = []
+            }
 
             var dirs: [PickerEntry] = []
             var files: [PickerEntry] = []
@@ -352,11 +361,10 @@ final class UIOverlay {
                 self.pickerEntries = entries
                 self.loading = false
                 self.restoreScroll()
-                if self.releasedForDialog {
-                    self.releasedForDialog = false
-                    self.onWindowLevelRequest?(true)
+                self.releasedForDialog = false
+                self.onWindowLevelRequest?(true)
+                if self.active && NSApp.isActive {
                     self.captureMouse()
-                    self.clearOSD() // dialog answered — remove the hint
                 }
                 self.buildPickerButtons()
                 self.redrawSoon()
@@ -476,16 +484,12 @@ final class UIOverlay {
         // monitor. The dialog steals focus from the app, so this check goes
         // before all the NSApp.isActive and panel-visibility exits — otherwise
         // the hint wouldn't show exactly when it is needed
-        if loading && !releasedForDialog && CACurrentMediaTime() - loadStarted > 1.5 {
+        if loading && !releasedForDialog
+            && CACurrentMediaTime() - loadStarted > 1.5 {
             releasedForDialog = true
-            releaseMouse(restorePosition: false)
-            // Lower the window: the access dialog could be under it
+            releaseMouse()
             onWindowLevelRequest?(false)
-            // Stays until the dialog is answered (cleared at the end of loadDir)
-            showOSD("Confirm access in the dialog on the main monitor", duration: 3600)
-            print("[player] Volume read is taking long — macOS is probably waiting for access permission.")
-            print("[player] The dialog should appear on the monitor; if it is not there, click")
-            print("[player] \"Open access settings\" in the hint window on the monitor.")
+            print("[picker] Directory read is taking longer")
         }
 
         // Without an open video the hidden panel means an empty gray scene:
@@ -556,7 +560,7 @@ final class UIOverlay {
     }
 
     private func captureMouse() {
-        guard captureEnabled, hmdWorn, !mouseCaptured else { return }
+        guard captureEnabled, hmdWorn, !mouseCaptured, !loading else { return }
         mouseCaptured = true
         savedMousePos = CGEvent(source: nil)?.location
         if let warp = warpPoint {

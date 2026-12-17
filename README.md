@@ -1,4 +1,9 @@
-# UNICORN VR Player 0.4 for macOS and PSVR2
+# UNICORN VR Player 0.4.1 STABLE (local baseline) for macOS and PSVR2
+
+## 0.4.1 — locally validated rollback baseline (2026-12-17)
+
+This branch preserves the 0.4 native libav decoder and rendering pipeline. The custom Disk Access / Full Disk Access helper is removed; directory reads focus the existing desktop Remote, release the mouse, use normal macOS permissions and log read errors. On the tested M2 Pro, the user confirmed the native Downloads prompt on the Mac and successful playback after reopening the Downloads directory. macOS controls prompt placement and permission persistence; this is a local baseline, not universal validation. The source patch was tested locally with version metadata 0.4; 0.4.1 changes only the release metadata and documentation. No new binary is supplied here; rebuilding with ad-hoc signing may prompt for permissions again. Keep the existing working installation until ready to test an update.
+
 
 Development fork of [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov, based on commit `2dea230c5b300bc24e34d47ed50c731ff51f04da`. Original headset tracking, projection, stereo rendering and controls are retained.
 
