@@ -31,7 +31,7 @@ final class UIOverlay {
     static let marginU = 0.05
     static let marginV = 0.10
 
-    private enum PanelMode { case controls, picker, format }
+    private enum PanelMode { case controls, picker, format, info }
 
     private enum ButtonAction {
         case ui(UIAction)
@@ -40,7 +40,7 @@ final class UIOverlay {
         case stopVideo // close the file and return to the list
         case timeline
         // "Format" submenu: explicit selection instead of cycling
-        case showFormat, formatDone
+        case showFormat, formatDone, showInfo, infoDone, toggleSmooth
         case setProjection(Projection), setStereo(StereoLayout), setSpeed(Float)
         case toggleFlip, fovDown, fovUp
         case cycleSpeed
@@ -183,10 +183,8 @@ final class UIOverlay {
             Button(rect: rect(2, 1), label: { "Vol +" }, action: .ui(.volUp)),
             Button(rect: rect(3, 1), label: { "Recenter" }, action: .ui(.recenter)),
             Button(rect: rect(0, 2), label: { "⏹ Stop" }, action: .stopVideo),
-            Button(rect: rect(1, 2, span: 2), label: { [weak self] in
-                guard let cfg = self?.renderer?.config else { return "Format…" }
-                return "Format: \(cfg.projection.shortLabel) · \(cfg.stereo.shortLabel)"
-            }, action: .showFormat),
+            Button(rect: rect(1, 2), label: { "Format…" }, action: .showFormat),
+            Button(rect: rect(2, 2), label: { "Video Info" }, action: .showInfo),
             Button(rect: rect(3, 2), label: { [weak self] in
                 String(format: "%g×", self?.renderer?.playbackRate ?? 1)
             }, action: .cycleSpeed),
@@ -241,9 +239,64 @@ final class UIOverlay {
             (cfg?.flipV ?? 1 < 0 ? "Flip: on" : "Flip: off", .toggleFlip, cfg?.flipV ?? 1 < 0),
         ])
 
-        buttons.append(Button(
-            rect: CGRect(x: (Double(Self.texW) - 300) / 2, y: 14, width: 300, height: 56),
+        buttons.append(Button(rect: CGRect(x: 24, y: 14, width: 470, height: 56),
+            label: { [weak self] in
+                "Smooth Mode: \(self?.renderer?.smoothPacing == true ? "ON" : "OFF")"
+            }, action: .toggleSmooth, highlighted: renderer?.smoothPacing == true))
+        buttons.append(Button(rect: CGRect(x: 530, y: 14, width: 470, height: 56),
             label: { "Done" }, action: .formatDone))
+    }
+
+    // MARK: - Live video information
+
+    private func buildInfoButtons() {
+        buttons = [
+            Button(rect: CGRect(x: 24, y: 14, width: 470, height: 56), label: { [weak self] in
+                "Smooth Mode: \(self?.renderer?.smoothPacing == true ? "ON" : "OFF")"
+            }, action: .toggleSmooth, highlighted: renderer?.smoothPacing == true),
+            Button(rect: CGRect(x: 530, y: 14, width: 470, height: 56),
+                   label: { "Close · ⌘I" }, action: .infoDone)
+        ]
+    }
+
+    func toggleVideoInfo() {
+        guard renderer?.passthrough?.active != true else { return }
+        if mode == .info && active {
+            hide()
+            return
+        }
+        guard renderer?.video != nil else {
+            showOSD("Open a video first")
+            return
+        }
+        if mode == .picker { metaCache.cancelPending() }
+        scrubbing = false
+        mode = .info
+        buildInfoButtons()
+        markActivity()
+        if !active { show() } else { renderer?.anchorPanel(); redrawSoon() }
+    }
+
+    // Fit a single line without wrapping into adjacent rows or buttons.
+    private func drawInfoLine(_ text: String, y: Double, size: CGFloat = 27,
+                              color: NSColor = .white) {
+        let rect = CGRect(x: 24, y: y, width: 976, height: 42)
+        drawText(String(text.prefix(160)), in: rect, size: size, color: color,
+                 centered: false, fit: true)
+    }
+
+    private func drawVideoInfo() {
+        guard let r = renderer, let v = r.video else { return }
+        let name = v.url.lastPathComponent
+        drawInfoLine(name.count > 85 ? String(name.prefix(82)) + "…" : name, y: 395,
+                     color: NSColor(white: 0.8, alpha: 1))
+        drawInfoLine("Source: " + v.sourceInfo, y: 350)
+        drawInfoLine("Decoded: " + v.decodedInfo, y: 305)
+        drawInfoLine("Backend: " + v.backendLabel, y: 260)
+        drawInfoLine(v.frameQueueInfo, y: 215)
+        drawInfoLine("VR: \(r.config.projection.label) · \(r.config.stereo.label)", y: 170)
+        drawInfoLine(r.renderStatsLabel, y: 125)
+        drawInfoLine(r.renderTimingLabel, y: 80, color: NSColor(white: 0.8, alpha: 1))
     }
 
     // MARK: - Buttons: file picker mode
@@ -517,7 +570,7 @@ final class UIOverlay {
 
         // While RMB is held, the file picker is open or the timeline is being
         // dragged — auto-hide doesn't tick
-        if rightHeld || mode == .picker || scrubbing {
+        if rightHeld || mode == .picker || mode == .info || scrubbing {
             lastActivity = CACurrentMediaTime()
             if rightHeld {
                 return
@@ -590,7 +643,7 @@ final class UIOverlay {
         active = false
         releasedForDialog = false
         // The format submenu doesn't survive hiding the panel
-        if mode == .format {
+        if mode == .format || mode == .info {
             mode = .controls
             buildControlButtons()
         }
@@ -660,6 +713,15 @@ final class UIOverlay {
         case .showFormat:
             mode = .format
             buildFormatButtons()
+            redrawSoon()
+        case .showInfo:
+            toggleVideoInfo()
+        case .infoDone:
+            hide()
+        case .toggleSmooth:
+            renderer?.toggleSmoothPacing()
+            if mode == .format { buildFormatButtons() }
+            if mode == .info { buildInfoButtons() }
             redrawSoon()
         case .formatDone:
             mode = .controls
@@ -802,9 +864,12 @@ final class UIOverlay {
                 continue
             }
             ctx.addPath(CGPath(roundedRect: b.rect, cornerWidth: 14, cornerHeight: 14, transform: nil))
+            let selected: Bool
+            if case .toggleSmooth = b.action { selected = renderer?.smoothPacing == true }
+            else { selected = b.highlighted }
             if hovered {
                 ctx.setFillColor(CGColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 0.95))
-            } else if b.highlighted {
+            } else if selected {
                 ctx.setFillColor(CGColor(red: 0.24, green: 0.33, blue: 0.52, alpha: 0.95))
             } else {
                 ctx.setFillColor(CGColor(red: 0.20, green: 0.22, blue: 0.27, alpha: 0.95))
@@ -814,7 +879,7 @@ final class UIOverlay {
                 drawVideoRow(ctx, rect: b.rect, entry: pickerEntries[idx])
                 continue
             }
-            let fontSize: CGFloat = mode == .picker ? 26 : (mode == .format ? 28 : 34)
+            let fontSize: CGFloat = mode == .picker ? 26 : ((mode == .format || mode == .info) ? 28 : 34)
             drawText(b.label(), in: b.rect, size: fontSize, color: .white,
                      centered: mode != .picker || !isEntryButton(b))
         }
@@ -845,6 +910,10 @@ final class UIOverlay {
         case .format:
             drawText("Playback format", in: topRect, size: 30,
                      color: NSColor(white: 0.92, alpha: 1))
+        case .info:
+            drawText("Video Info · ⌘I", in: topRect, size: 30,
+                     color: NSColor(white: 0.92, alpha: 1))
+            drawVideoInfo()
         }
 
         drawOSDIfNeeded(ctx)
@@ -976,9 +1045,14 @@ final class UIOverlay {
     }
 
     private func drawText(_ s: String, in rect: CGRect, size: CGFloat, color: NSColor,
-                          centered: Bool = true) {
+                          centered: Bool = true, fit: Bool = false) {
+        var fontSize = size
+        if fit {
+            let width = (s as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width
+            if width > rect.width - 36 { fontSize *= (rect.width - 36) / width }
+        }
         let str = NSAttributedString(string: s, attributes: [
-            .font: NSFont.systemFont(ofSize: size, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
             .foregroundColor: color,
         ])
         let sz = str.size()
