@@ -766,6 +766,7 @@ final class VideoSource {
     private var endObserver: NSObjectProtocol?
     let url: URL
     var onUnsupported: ((String) -> Void)?
+    var onEnd: (() -> Void)?
     // Format hints found in the track: ProjectionKind, ViewPackingKind,
     // MV-HEVC stereo pair, frame width and height (called on main)
     var onFormatMetadata: ((String?, String?, Bool, Int, Int) -> Void)?
@@ -875,6 +876,7 @@ final class VideoSource {
             print("[player] end of file")
             if let self {
                 ResumeStore.set(nil, for: self.url) // watched to the end — restart
+                self.onEnd?()
             }
         }
 
@@ -1296,6 +1298,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var envTexture: MTLTexture?
     let tracker = HeadTracker()
     var video: VideoSource?
+    var braveCapture: BraveCapture?
+    var braveMode = false
+    var onReturnToBrave: (() -> Void)?
     // Every change made while a file is open (keys, Format menu) is a manual
     // choice: remembered per file unless it matches the automatic guess
     var config: PlaybackConfig {
@@ -1535,14 +1540,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         let report = lines.joined(separator: "\n") + "\n"
         benchmarkReportText = report
         let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/UNICORN-VR-Benchmark-latest.txt")
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser-Benchmark-latest.txt")
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try report.write(to: url, atomically: true, encoding: .utf8)
             benchmarkReportURL = url
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
             let archive = url.deletingLastPathComponent()
-                .appendingPathComponent("UNICORN-VR-Benchmark-\(stamp)-\(run.smooth ? "smooth" : "normal").txt")
+                .appendingPathComponent("UNICORN-VR-Browser-Benchmark-\(stamp)-\(run.smooth ? "smooth" : "normal").txt")
             try? report.write(to: archive, atomically: true, encoding: .utf8)
             benchmarkStatus = String(format: "Done · %.1f renderer fps", avg)
         } catch {
@@ -1770,7 +1775,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         autoPaused = false
         pausedByPassthrough = false
         print("[player] stop — file closed")
-        overlay?.openPicker()
+        if let onReturnToBrave { onReturnToBrave() } else { overlay?.openPicker() }
     }
 
     // Anchor the panel in front of the current gaze (keeping the horizon)
@@ -1880,7 +1885,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         updateProximity()
         checkBenchmarkFrame()
 
-        overlay?.tick()
+        if !braveMode { overlay?.tick() }
         let videoUpdateStart = CACurrentMediaTime()
         video?.updateTexture()
         let videoUpdateTime =
@@ -1897,8 +1902,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let drawableWait =
             CACurrentMediaTime() - drawableStart
 
-        let flat = video != nil && config.projection == .flat
-        let flatFrame = flat ? mipmappedVideo(cmd) : nil
+        let browserFrame = braveMode ? braveCapture?.frame() : nil
+        let browserTexture = browserFrame?.texture
+        let flat = braveMode || (video != nil && config.projection == .flat)
+        let flatFrame = flat && !braveMode ? mipmappedVideo(cmd) : nil
         if !flat {
             mipY = nil
             mipCbCr = nil
@@ -1953,7 +1960,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // With no file open, show the environment panorama: it goes through
         // the shader's video path as a 360° mono BGRA "video"
-        let env = video == nil ? envTexture : nil
+        let env = video == nil && !braveMode ? envTexture : nil
+        let browserAspect = Float(browserTexture?.width ?? 16) / Float(max(1, browserTexture?.height ?? 9))
+        let browserHalf = tanf(screenWidthDeg * .pi / 360)
 
         var uni = Uniforms(
             rot: rot,
@@ -1961,38 +1970,38 @@ final class Renderer: NSObject, MTKViewDelegate {
             calibL: SIMD4(calibration[0], calibration[1], calibration[4], calibration[5]),
             calibR: SIMD4(calibration[2], calibration[3], calibration[6], calibration[7]),
             p0: SIMD4(
-                Float((env != nil ? .equirect360 : config.projection).rawValue),
-                Float((env != nil ? .mono : config.stereo).rawValue),
+                Float((braveMode ? .flat : (env != nil ? .equirect360 : config.projection)).rawValue),
+                Float((braveMode || env != nil ? .mono : config.stereo).rawValue),
                 config.fisheyeFovDeg * .pi / 180,
-                env != nil ? 1 : config.flipV),
+                braveMode || env != nil ? 1 : config.flipV),
             p1: SIMD4(gyroW.x, gyroW.y, gyroW.z, scanoutDuration),
             p2: SIMD4(
                 chromaticEnabled ? 1 : 0,
                 // While RMB is held (scene rotation), hide the panel and cursor
-                (overlay?.displayVisible ?? false) && NSEvent.pressedMouseButtons & 0x2 == 0 ? 1 : 0,
+                !braveMode && (overlay?.displayVisible ?? false) && NSEvent.pressedMouseButtons & 0x2 == 0 ? 1 : 0,
                 // Show the cursor only with the panel (not with a lone OSD toast)
                 Float((overlay?.active ?? false) ? overlay!.cursorU : -10),
                 Float((overlay?.active ?? false) ? overlay!.cursorV : -10)),
             p3: SIMD4(panelCenter.x, panelCenter.y, panelHalf.x, panelHalf.y),
             p4: SIMD4(
-                video?.textureY != nil || env != nil ? 1 : 0,
+                browserTexture != nil || video?.textureY != nil || env != nil ? 1 : 0,
                 (video?.fullRange ?? false) ? 1 : 0,
                 (video?.bt2020 ?? false) ? 1 : 0,
-                video?.isBGRA ?? false || env != nil ? 1 : 0),
+                braveMode || (video?.isBGRA ?? false) || env != nil ? 1 : 0),
             p5: SIMD4(
                 (passthrough?.gotFrame ?? false) ? 1 : 0,
                 (passthrough?.fovDeg ?? 150) * .pi / 180,
                 passthrough?.brightness ?? 1.6,
                 Float(passthrough?.source.rawValue ?? 0)),
-            p6: SIMD4(passthrough?.convergence ?? 0, env != nil ? 0 : config.depth, 0, 0),
-            p7: flatScreenParams(flat))
+            p6: SIMD4(passthrough?.convergence ?? 0, braveMode || env != nil ? 0 : config.depth, 0, 0),
+            p7: braveMode ? SIMD4(browserHalf, browserHalf / browserAspect, Self.screenDisparity, 0) : flatScreenParams(flat))
 
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&uni, length: MemoryLayout<Uniforms>.stride, index: 0)
         enc.setFragmentBuffer(lutBuffer, offset: 0, index: 1)
-        enc.setFragmentTexture(flatFrame?.y ?? video?.textureY ?? env ?? placeholderY, index: 0)
+        enc.setFragmentTexture(browserTexture ?? flatFrame?.y ?? video?.textureY ?? env ?? placeholderY, index: 0)
         enc.setFragmentTexture(overlay?.texture ?? placeholderY, index: 1)
-        enc.setFragmentTexture(flatFrame?.cbcr ?? video?.textureCbCr ?? placeholderCbCr, index: 2)
+        enc.setFragmentTexture(browserTexture ?? flatFrame?.cbcr ?? video?.textureCbCr ?? placeholderCbCr, index: 2)
         enc.setFragmentTexture(passthrough?.textureL ?? placeholderY, index: 3)
         enc.setFragmentTexture(passthrough?.textureR ?? placeholderY, index: 4)
         enc.setFragmentTexture(envTexture ?? placeholderY, index: 5)
@@ -2028,6 +2037,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let frameRefs = video?.frameRefs ?? []
         cmd.addCompletedHandler { [weak self] buf in
             withExtendedLifetime(frameRefs) {}
+            withExtendedLifetime(browserFrame) {}
             guard let self else { return }
             DispatchQueue.main.async {
                 self.statGpuTime += buf.gpuEndTime - buf.gpuStartTime
@@ -2133,6 +2143,10 @@ final class PlayerView: MTKView {
                   !event.modifierFlags.contains(.option) {
             // Use the typed letter, not its physical key position:
             // Z must work on Czech QWERTZ as well as QWERTY keyboards.
+            if key == "y" {
+                if !event.isARepeat { (NSApp.delegate as? AppDelegate)?.toggleBraveFromRemote() }
+                return
+            }
             if key == "x" {
                 if !event.isARepeat { r.toggleSmoothPacing() }
                 return
@@ -2449,6 +2463,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // File to open at launch: command-line argument, or a Finder/Dock open
     // that started the app
     private var videoURL: URL?
+    private var pendingBraveRequest: URL?
+    private var browserPlayback = false
+    private var browserStatus = "Ready"
 
     init(videoURL: URL?) {
         self.videoURL = videoURL
@@ -2457,6 +2474,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // "Open With", a drop on the Dock icon, `open -a PSVR2Player file`
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first else { return }
+        if url.scheme == "unicornvr06" {
+            if renderer == nil || window == nil { pendingBraveRequest = url }
+            else { acceptBraveRequest(url) }
+            return
+        }
         guard let renderer else {
             // Still launching: applicationDidFinishLaunching picks it up
             videoURL = url
@@ -2651,6 +2673,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if videoURL == nil {
             overlay.openPicker()
         }
+        if let request = pendingBraveRequest {
+            pendingBraveRequest = nil
+            acceptBraveRequest(request)
+        }
 
         print("[player] Controls: Space pause · R or headset Fn button — recenter · F projection · G stereo · V flip")
         print("[player]           ←/→ ±15s · ↑/↓ volume · 9/0 brightness · +/- fisheye FOV / screen size · Q quit")
@@ -2725,7 +2751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let deskScreen = NSScreen.screens.first {
             !$0.localizedName.localizedCaseInsensitiveContains("PS VR2")
         } ?? NSScreen.main!
-        let size = NSSize(width: 620, height: 734)
+        let size = NSSize(width: 690, height: 762)
         let frame = NSRect(
             x: deskScreen.visibleFrame.maxX - size.width - 24,
             y: deskScreen.visibleFrame.minY + 24,
@@ -2802,6 +2828,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                  action: #selector(openPlayerLog))
         grid.addRow(with: [label("Diagnostics", color: .secondaryLabelColor), logButton,
                            NSGridCell.emptyContentView])
+        let brave = NSButton(title: "Brave in VR / return (Y)", target: self,
+                             action: #selector(toggleBraveFromRemote))
+        let browserValue = label("Ready")
+        browserValue.lineBreakMode = .byTruncatingTail
+        controlValues["browser"] = browserValue
+        grid.addRow(with: [label("Browser", color: .secondaryLabelColor), brave, browserValue])
         addHeader("Image")
         addRow("Projection", id: "proj", key: "F")
         addRow("Stereo", id: "stereo", key: "G")
@@ -2869,7 +2901,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openBenchmarkReport() {
         let saved = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/UNICORN-VR-Benchmark-latest.txt")
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser-Benchmark-latest.txt")
         let current = renderer?.benchmarkReportText
         let previous = try? String(contentsOf: saved, encoding: .utf8)
         let status = renderer?.benchmarkStatus ?? "Not started"
@@ -2884,7 +2916,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openPlayerLog() {
         let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/UNICORN-VR.log")
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Browser.log")
         var output = "No player log found at \(url.path)"
         do {
             let file = try FileHandle(forReadingFrom: url)
@@ -2977,6 +3009,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set("rate", String(format: "%g×", r.playbackRate))
         smoothButton?.state = r.smoothPacing ? .on : .off
         set("benchmark", r.benchmarkStatus)
+        set("browser", browserStatus)
 
         let cfg = r.config
         set("proj", cfg.projection.label)
@@ -3028,7 +3061,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.renderer.overlay?.showOSD(
                     "Window \"\(name)\" opened on the headset screen (see log)", duration: 6)
                 print("[sweeper] Window \"\(name)\" is on the headset screen. For auto-move, grant access:")
-                print("[sweeper] Settings → Privacy & Security → Accessibility → \"+\" → PSVR2Player.app")
+                print("[sweeper] Settings → Privacy & Security → Accessibility → \"+\" → UNICORN VR Browser Lab.app")
             }
         }
         sweeper.start()
@@ -3054,8 +3087,122 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         print("[player] Native folder access finished")
     }
 
+    // Entering browser mode is explicit; screen capture consent is requested on
+    // the desktop Remote before changing the scene or stopping local playback.
+    @objc func toggleBraveFromRemote() {
+        guard let r = renderer else { return }
+        if r.braveMode {
+            r.braveMode = false
+            r.braveCapture?.stop(forgetWindow: true)
+            r.overlay?.captureEnabled = true
+            r.overlay?.openPicker()
+            browserStatus = "Ready"
+            NSApp.activate(ignoringOtherApps: true)
+            controlWindow?.makeKeyAndOrderFront(nil)
+        } else {
+            enterBrave()
+        }
+    }
+
+    private func enterBrave() {
+        guard let r = renderer else { return }
+        if !CGPreflightScreenCaptureAccess() {
+            NSApp.activate(ignoringOtherApps: true)
+            beginNativeFolderAccess()
+            let granted = CGRequestScreenCaptureAccess()
+            finishNativeFolderAccess()
+            guard granted else {
+                browserStatus = "Allow Screen Recording in macOS, then restart"
+                print("[brave] Screen Recording permission needed; existing playback unchanged")
+                return
+            }
+        }
+        remuxer?.cancel()
+        remuxer = nil
+        if r.passthrough?.active == true { r.togglePassthrough() }
+        r.video?.stop()
+        r.video = nil
+        browserPlayback = false
+        r.onReturnToBrave = nil
+        r.overlay?.hide()
+        r.overlay?.clearOSD()
+        r.overlay?.captureEnabled = false
+        r.braveMode = true
+        if r.braveCapture == nil {
+            let capture = BraveCapture(device: r.device)
+            capture.onStatus = { [weak self] status in
+                self?.browserStatus = status
+                print("[brave] \(status)")
+            }
+            r.braveCapture = capture
+        }
+        r.braveCapture?.start()
+        browserStatus = "Opening Brave"
+    }
+
+    // Only the installed native messaging host can prepare a one-time request
+    // file. The URL itself contains a random ID, not a path or remote URL.
+    private func acceptBraveRequest(_ request: URL) {
+        guard request.host == "open",
+              let identifier = UUID(uuidString: request.lastPathComponent),
+              let r = renderer else { return }
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/UNICORN VR Browser/requests")
+        let file = base.appendingPathComponent(identifier.uuidString.lowercased() + ".json")
+        guard let data = try? Data(contentsOf: file), data.count < 8192,
+              let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let path = info["path"] as? String,
+              let created = info["created"] as? Double else { return }
+        try? FileManager.default.removeItem(at: file)
+        guard abs(Date().timeIntervalSince1970 - created) < 120,
+              ["mp4", "m4v", "mov"].contains(URL(fileURLWithPath: path).pathExtension.lowercased()),
+              path.hasPrefix("/"), !path.contains("\n") else { return }
+        guard r.braveMode else {
+            browserStatus = "Open Brave in VR first, then send the video again"
+            print("[brave] Ignored handoff outside browser mode")
+            return
+        }
+        let url = URL(fileURLWithPath: path)
+        // The browser may have saved the file in Downloads. Resolve the normal
+        // macOS permission with desktop focus, not a custom permission dialog.
+        NSApp.activate(ignoringOtherApps: true)
+        beginNativeFolderAccess()
+        let handle = try? FileHandle(forReadingFrom: url)
+        let readable = handle != nil
+        try? handle?.close()
+        finishNativeFolderAccess()
+        guard readable else {
+            browserStatus = "Cannot read downloaded video"
+            r.braveCapture?.start()
+            return
+        }
+        r.braveCapture?.stop()
+        r.braveMode = false
+        r.overlay?.captureEnabled = true
+        browserPlayback = true
+        browserStatus = "Video from Brave — Y / end returns to browser"
+        loadVideo(url)
+        r.onReturnToBrave = { [weak self] in self?.enterBrave() }
+        r.video?.onEnd = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.browserPlayback else { return }
+                self.enterBrave()
+            }
+        }
+        controlWindow?.makeKeyAndOrderFront(nil)
+    }
+
     func loadVideo(_ url: URL) {
         guard let renderer else { return }
+        if renderer.braveMode {
+            renderer.braveMode = false
+            renderer.braveCapture?.stop(forgetWindow: true)
+            renderer.overlay?.captureEnabled = true
+        }
+        if browserPlayback && renderer.video != nil {
+            browserPlayback = false
+            renderer.onReturnToBrave = nil
+        }
         // A new choice replaces an MKV still being prepared
         if let r = remuxer {
             r.cancel()
@@ -3159,6 +3306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        renderer?.braveCapture?.stop(forgetWindow: true)
         remuxer?.cancel(wait: true)
         renderer?.video?.savePosition()
         renderer?.overlay?.hide()
@@ -3178,9 +3326,9 @@ setbuf(stdout, nil)
 setbuf(stderr, nil)
 
 // Launched from Finder/Dock: no terminal, so write the log to a file.
-// Watch it: tail -f ~/Library/Logs/UNICORN-VR.log or the Console app
+// Watch it: tail -f ~/Library/Logs/UNICORN-VR-Browser.log or the Console app
 if isatty(STDOUT_FILENO) == 0 {
-    let logPath = ("~/Library/Logs/UNICORN-VR.log" as NSString).expandingTildeInPath
+    let logPath = ("~/Library/Logs/UNICORN-VR-Browser.log" as NSString).expandingTildeInPath
     // One descriptor shared by both streams: two separate opens keep separate
     // offsets, and stdout would overwrite the C core's stderr lines
     let fd = open(logPath, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0o644)
