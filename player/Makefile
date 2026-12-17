@@ -19,11 +19,11 @@ lut.o: lut.c
 unicorn_decode.o: unicorn_decode.c unicorn_decode.h
 	clang -O3 -Wall -I$(FFMPEG_PREFIX)/include -c unicorn_decode.c -o unicorn_decode.o
 
-psvr2player: unicorn_decode.o unicorn_video.swift unicorn_bridge.h unicorn_decode.h main.swift overlay.swift sweeper.swift meta.swift passthrough.swift remux.swift cpsvr2.o lut.o cpsvr2.h
-	swiftc -O -import-objc-header unicorn_bridge.h unicorn_video.swift main.swift overlay.swift sweeper.swift meta.swift passthrough.swift remux.swift cpsvr2.o lut.o unicorn_decode.o \
+psvr2player: unicorn_decode.o unicorn_video.swift brave_capture.swift unicorn_bridge.h unicorn_decode.h main.swift overlay.swift sweeper.swift meta.swift passthrough.swift remux.swift cpsvr2.o lut.o cpsvr2.h
+	swiftc -O -import-objc-header unicorn_bridge.h unicorn_video.swift brave_capture.swift main.swift overlay.swift sweeper.swift meta.swift passthrough.swift remux.swift cpsvr2.o lut.o unicorn_decode.o \
 		$(LIBUSB_LDFLAGS) $(FFMPEG_LIBS) \
 		-framework AppKit -framework Metal -framework MetalKit \
-		-framework AVFoundation -framework CoreAudio -framework CoreVideo \
+		-framework AVFoundation -framework CoreAudio -framework CoreVideo -framework ScreenCaptureKit \
 		-o psvr2player
 
 # The bundle is needed for more than launching from Finder: without Info.plist
