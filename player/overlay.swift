@@ -911,8 +911,9 @@ final class UIOverlay {
             drawText("Playback format", in: topRect, size: 30,
                      color: NSColor(white: 0.92, alpha: 1))
         case .info:
-            drawText("Video Info · Z", in: topRect, size: 30,
-                     color: NSColor(white: 0.92, alpha: 1))
+            let status = renderer?.benchmarkStatus ?? "Ready"
+            drawText("Video Info · Z  |  K Benchmark: \(status)", in: topRect, size: 28,
+                     color: NSColor(white: 0.92, alpha: 1), fit: true)
             drawVideoInfo()
         }
 
