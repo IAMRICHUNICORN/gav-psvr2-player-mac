@@ -363,7 +363,7 @@ final class UIOverlay {
         redrawSoon()
 
         let exts = videoExtensions
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) {
+        DispatchQueue.global(qos: .userInitiated).async {
             var entries: [PickerEntry] = []
             if dir.path == "/" {
                 // Above the root — list of mounted drives

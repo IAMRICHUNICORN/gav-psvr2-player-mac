@@ -1,16 +1,16 @@
-# UNICORN VR Player 0.5 (development candidate) for macOS and PSVR2
+# UNICORN VR Player 0.5.1 (development candidate) for macOS and PSVR2
 
 Development fork of [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov, based on commit `2dea230c5b300bc24e34d47ed50c731ff51f04da`. Original headset tracking, projection, stereo rendering and controls are retained.
 
-## What's new in 0.5 — development candidate
+## What's new in 0.5.1 — development candidate
 
 - **Smooth Mode** can now be switched during playback without reopening the file. Press **X**, click the checkbox in the desktop Remote, or use **Smooth Mode** in the headset's Format or Video Info panel. The setting is remembered between launches (default ON for a fresh preference); command-line flags `--normal-pacing` and `--smooth` override the saved preference at launch.
 - **Video Info (Z)** opens or closes a live panel over the video in the headset. It is also available via the headset control panel and desktop Remote. The player continues playback; the panel remains open until dismissed, the headset is removed, or the app loses focus. It reports filename, source codec/resolution/nominal frame rate/estimated bitrate when track metadata is available, decoded buffer format and dimensions, active backend, libav video output FPS and queue, active VR projection/stereo, renderer FPS and panel Hz, GPU time, frame gap and missed refreshes. The two FPS measurements describe different stages. Both X and Z are single-letter shortcuts using the active keyboard layout (including Czech QWERTZ); Command is not required. Holding a key does not repeatedly toggle the setting.
 - **Playback benchmark (K)**: start/cancel a repeatable 60-second performance run using K or the desktop Remote. It waits until the headset is worn, tracking is connected and video is playing. Removing the headset, pausing, or changing Smooth Mode resets the measurement so each report represents a continuous run at one pacing setting. Avoid seeking or changing other settings during a run. At completion the Remote displays the result. Open report displays the latest completed benchmark, including after relaunch. Open log displays the most recent 64 KiB of the player log. Both show a Copy text button. The latest benchmark is also saved to `~/Library/Logs/UNICORN-VR-Benchmark-latest.txt`. A fresh run can be started without restarting the application. Queue depth is sampled at report boundaries, not monitored for every transient underflow.
-- File selection remains inside the headset. Before directory I/O, the player briefly hides its own VR window (without disconnecting PSVR2), releases the mouse, focuses the desktop Remote and waits 250 ms before opening the folder. The original custom access-waiting window is removed. Only macOS's native Allow/Deny prompt is used; neither Accessibility nor Full Disk Access is required for ordinary folder permission requests. The headset window returns when the read succeeds or fails. macOS controls final prompt placement and permission persistence; this mitigation requires on-device testing.
+- File selection remains inside the headset. 0.5.1 uses the locally validated 0.4.1 desktop-focus approach: release the mouse, lower the VR window level without hiding it, and focus the existing desktop Remote before directory I/O. During access, the keyboard monitor passes events through; the normal VR window level returns after the read. No custom access window, Full Disk Access request or permission reset. macOS controls native prompt placement and permission persistence; this candidate still requires on-device testing.
 - Source dimensions, decoder selection, audio clock, stereo projection and shader pipeline are unchanged from 0.4. Smooth Mode still changes the same queue-drain policy, not image quality. An extended presentation queue may increase tracking latency.
 
-This branch is a candidate: source review only, not yet built or run on macOS/PSVR2. Verify keyboard shortcuts, buttons, persistence, playback and performance before replacing 0.4. Images below remain upstream illustrations.
+This 0.5.1 branch is a candidate: source review only, not yet built or run on macOS/PSVR2. The rollback baseline is `unicorn-v0.4.1`. Preserve the existing working binary and its permissions before testing. Verify keyboard shortcuts, buttons, persistence, playback and performance. Ad-hoc signing can trigger new native permission prompts. Images below remain upstream illustrations.
 
 ## What's new in 0.4
 
@@ -131,12 +131,12 @@ Requires an Apple Silicon Mac, a compatible macOS SDK (Xcode Command Line Tools)
 ```sh
 xcode-select --install # only if command line tools are not already installed
 brew install ffmpeg libusb
-git clone --branch unicorn-v0.5 --single-branch https://github.com/IAMRICHUNICORN/gav-psvr2-player-mac.git
+git clone --branch unicorn-v0.5.1 --single-branch https://github.com/IAMRICHUNICORN/gav-psvr2-player-mac.git
 cd gav-psvr2-player-mac/player
 make -j4
 mkdir -p "$HOME/Applications"
-ditto PSVR2Player.app "$HOME/Applications/UNICORN VR Player 0.5.app"
-open "$HOME/Applications/UNICORN VR Player 0.5.app"
+ditto PSVR2Player.app "$HOME/Applications/UNICORN VR Player 0.5.1.app"
+open "$HOME/Applications/UNICORN VR Player 0.5.1.app"
 ```
 
 Run the first command separately if needed and complete Apple's installer before building. If updating a previous build, quit the player and run `make clean` before `make -j4`. Homebrew libraries must remain installed at runtime. Privacy grants can change when an ad-hoc-signed executable is rebuilt. Keep using the same installed bundle; if you already have a valid Apple code-signing identity, optionally sign with the same identity for every build. Run `security find-identity -v -p codesigning` to list available identities and `make sign CODESIGN_IDENTITY=<identity-hash>` with your chosen identity to sign the built app before installing it. A stable identity does not bypass permission prompts or guarantee migration of old permissions. A Finder launch does not require Terminal after installation. Connect the headset, set it to an extended (not mirrored) 4000×2040 display at 120 Hz, and grant requested file permissions and optional Accessibility permission for automatic window relocation. Do not disable macOS security protections.

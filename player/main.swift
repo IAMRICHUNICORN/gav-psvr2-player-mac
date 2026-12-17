@@ -1508,7 +1508,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         let avg = Double(run.renderFrames) / run.seconds
         var lines = [
-            "UNICORN VR Player 0.5 — playback benchmark",
+            "UNICORN VR Player 0.5.1 — playback benchmark",
             "Date: \(Date())",
             "Source: \(v.sourceInfo)",
             "Backend: \(v.backendLabel)",
@@ -2635,7 +2635,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     let outputTime = pacer.takeOutputTime()
-                    guard !self.nativeFolderAccessActive || self.controlWindow == nil else { return }
                     self.renderer.displayOutputTime = outputTime
                     self.playerView?.draw()
                 }
@@ -3036,30 +3035,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.sweeper = sweeper
     }
 
-    // Move the entire app context off the headset *before* starting I/O.
-    // The only prompt is Apple's own Allow/Deny dialog. No extra privileges.
+    // Keep the VR window visible, as in the locally validated 0.4.1.
+    // Use the existing desktop Remote, not a custom permission window.
     private func beginNativeFolderAccess() {
         nativeFolderAccessActive = true
-        guard let control = controlWindow else { return } // preview already on desktop
-        window.orderOut(nil)
+        guard let control = controlWindow else { return }
+        window.level = .normal
         control.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        if let screen = control.screen, let primary = NSScreen.screens.first {
-            let frame = CGRect(x: screen.frame.minX, y: primary.frame.height - screen.frame.maxY,
-                               width: screen.frame.width, height: screen.frame.height)
-            if let point = CGEvent(source: nil)?.location, !frame.contains(point) {
-                CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
-            }
-        }
         print("[player] Native folder access — desktop focus before directory read")
     }
 
     private func finishNativeFolderAccess() {
         nativeFolderAccessActive = false
-        if let control = controlWindow {
-            window.orderFrontRegardless()
-            if NSApp.isActive { control.makeKeyAndOrderFront(nil) }
-        }
+        guard let control = controlWindow else { return }
+        window.level = .mainMenu + 1
+        window.orderFrontRegardless()
+        if NSApp.isActive { control.makeKeyAndOrderFront(nil) }
         print("[player] Native folder access finished")
     }
 
