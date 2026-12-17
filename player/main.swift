@@ -737,6 +737,11 @@ final class VideoSource {
             + "\(fullRange ? "full" : "limited") · \(bt2020 ? "BT.2020" : "BT.709")"
     }
 
+    var benchmarkNativeSnapshot: (totalOutput: Int, queued: Int)? {
+        guard let stats = unicornVideo?.diagnostics() else { return nil }
+        return (stats.totalOutput, stats.queued)
+    }
+
     var frameQueueInfo: String {
         guard let native = unicornVideo else { return "Frame queue: managed by AVFoundation" }
         let stats = native.diagnostics()
@@ -1403,6 +1408,149 @@ final class Renderer: NSObject, MTKViewDelegate {
         print("[pacing] Smooth Mode: \(smoothPacing ? "ON" : "OFF")")
     }
 
+    // A repeatable 60-second run, sampled at the existing renderer report boundary.
+    // Incomplete intervals (headset off, pause, or changed pacing) are discarded.
+    private struct BenchmarkRun {
+        let videoID: ObjectIdentifier
+        var smooth: Bool
+        var seconds = 0.0
+        var renderFrames = 0
+        var gpuSeconds = 0.0
+        var minFPS = Double.infinity
+        var maxGap = 0.0
+        var misses = 0
+        var videoFrames = 0
+        var videoSeconds = 0.0
+        var queueSum = 0
+        var minQueue = Int.max
+        var emptyQueueSamples = 0
+        var queueSamples = 0
+        var previousNativeTotal: Int? = nil
+        var validInterval = false
+    }
+    private var benchmark: BenchmarkRun?
+    private(set) var benchmarkStatus = "Ready"
+    private(set) var benchmarkReportURL: URL?
+
+    func toggleBenchmark() {
+        if benchmark != nil {
+            benchmark = nil
+            benchmarkStatus = "Cancelled · press K to restart"
+            overlay?.showOSD("Benchmark cancelled")
+            return
+        }
+        guard let v = video else {
+            benchmarkStatus = "Open a video first"
+            overlay?.showOSD(benchmarkStatus)
+            return
+        }
+        benchmark = BenchmarkRun(videoID: ObjectIdentifier(v), smooth: smoothPacing)
+        benchmarkStatus = "Waiting for headset and playback"
+        overlay?.showOSD("Benchmark armed · put on headset")
+        print("[benchmark] armed")
+    }
+
+    private var benchmarkEligible: Bool {
+        guard let v = video else { return false }
+        return proximityEnabled && wornState && lastProxRaw && tracker.connected
+            && passthrough?.active != true && v.player.timeControlStatus == .playing
+            && v.player.rate != 0
+    }
+
+    private func checkBenchmarkFrame() {
+        guard var run = benchmark else { return }
+        guard let v = video, ObjectIdentifier(v) == run.videoID else {
+            benchmark = nil
+            benchmarkStatus = "Video changed · press K to restart"
+            return
+        }
+        if !benchmarkEligible || run.smooth != smoothPacing {
+            // Require one uninterrupted playback window under one pacing mode.
+            if run.validInterval || run.seconds > 0 || run.smooth != smoothPacing {
+                run = BenchmarkRun(videoID: run.videoID, smooth: smoothPacing)
+                benchmark = run
+            }
+            benchmarkStatus = "Waiting for headset and playback"
+        }
+    }
+
+    private func sampleBenchmark(now: Double, fps: Double) {
+        guard var run = benchmark, let v = video else { return }
+        let eligible = benchmarkEligible
+        let elapsed = now - statLastReport
+        let native = v.benchmarkNativeSnapshot
+        if eligible && run.validInterval && run.smooth == smoothPacing {
+            run.seconds += elapsed
+            run.renderFrames += statFrames
+            run.gpuSeconds += statGpuTime
+            run.minFPS = min(run.minFPS, fps)
+            run.maxGap = max(run.maxGap, statGapMax)
+            run.misses += statMissed
+            if let native, let previous = run.previousNativeTotal {
+                run.videoFrames += max(0, native.totalOutput - previous)
+                run.videoSeconds += elapsed
+                run.queueSum += native.queued
+                run.minQueue = min(run.minQueue, native.queued)
+                run.queueSamples += 1
+                if native.queued == 0 { run.emptyQueueSamples += 1 }
+            }
+        }
+        run.previousNativeTotal = native?.totalOutput
+        run.validInterval = eligible
+        if run.seconds < 60 {
+            benchmark = run
+            if eligible {
+                benchmarkStatus = "Measuring \(Int(run.seconds))/60 s"
+            }
+            return
+        }
+
+        let avg = Double(run.renderFrames) / run.seconds
+        var lines = [
+            "UNICORN VR Player 0.5 — playback benchmark",
+            "Date: \(Date())",
+            "Source: \(v.sourceInfo)",
+            "Backend: \(v.backendLabel)",
+            "Decoded: \(v.decodedInfo)",
+            "Smooth Mode: \(run.smooth ? "ON" : "OFF")",
+            String(format: "Measured duration: %.1f s", run.seconds),
+            String(format: "Headset refresh: %.0f Hz", Double(panelHz)),
+            String(format: "Renderer average FPS: %.2f", avg),
+            String(format: "Renderer minimum interval FPS: %.2f", run.minFPS),
+            String(format: "GPU average: %.2f ms", run.gpuSeconds / Double(max(1, run.renderFrames)) * 1000),
+            String(format: "Maximum frame gap: %.2f ms", run.maxGap * 1000),
+            "Renderer misses: \(run.misses)"
+        ]
+        if run.videoSeconds > 0 && run.queueSamples > 0 {
+            lines += [
+                String(format: "Video output average FPS: %.2f", Double(run.videoFrames) / run.videoSeconds),
+                String(format: "Average queue depth: %.2f", Double(run.queueSum) / Double(run.queueSamples)),
+                "Minimum sampled queue depth: \(run.minQueue)",
+                "Empty queue samples: \(run.emptyQueueSamples)"
+            ]
+        } else {
+            lines.append("Native video output statistics unavailable (AVFoundation)")
+        }
+        let report = lines.joined(separator: "\n") + "\n"
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Benchmark-latest.txt")
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try report.write(to: url, atomically: true, encoding: .utf8)
+            benchmarkReportURL = url
+            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+            let archive = url.deletingLastPathComponent()
+                .appendingPathComponent("UNICORN-VR-Benchmark-\(stamp)-\(run.smooth ? "smooth" : "normal").txt")
+            try? report.write(to: archive, atomically: true, encoding: .utf8)
+            benchmarkStatus = String(format: "Done · %.1f renderer fps", avg)
+        } catch {
+            benchmarkStatus = "Done · report save failed; see log"
+        }
+        print("[benchmark] completed\n" + report)
+        benchmark = nil
+        overlay?.showOSD(benchmarkStatus, duration: 5)
+    }
+
     private(set) var renderStatsLabel = "Waiting for renderer statistics…"
     private(set) var renderTimingLabel = "Waiting for timing statistics…"
 
@@ -1728,6 +1876,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         lastButton = button
 
         updateProximity()
+        checkBenchmarkFrame()
 
         overlay?.tick()
         let videoUpdateStart = CACurrentMediaTime()
@@ -1899,6 +2048,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         statCpuMax = max(statCpuMax, now - drawStart)
         if now - statLastReport >= 2.0 {
             let fps = Double(statFrames) / (now - statLastReport)
+            sampleBenchmark(now: now, fps: fps)
             let n = Double(max(statFrames, 1))
             let lat = Double(max(statLatCount, 1))
             renderStatsLabel = String(format: "%.1f render fps / %.0f Hz · GPU %.2f ms",
@@ -1983,6 +2133,10 @@ final class PlayerView: MTKView {
             // Z must work on Czech QWERTZ as well as QWERTY keyboards.
             if key == "x" {
                 if !event.isARepeat { r.toggleSmoothPacing() }
+                return
+            }
+            if key == "k" {
+                if !event.isARepeat { r.toggleBenchmark() }
                 return
             }
             if key == "z" {
@@ -2281,6 +2435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Value fields in the remote's table, by row identifier
     var controlValues: [String: NSTextField] = [:]
     private var smoothButton: NSButton?
+    private var benchmarkReportButton: NSButton?
     var statusTimer: Timer?
     // MKV being remuxed before playback (one at a time)
     var remuxer: Remuxer?
@@ -2494,7 +2649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         print("[player] Controls: Space pause · R or headset Fn button — recenter · F projection · G stereo · V flip")
         print("[player]           ←/→ ±15s · ↑/↓ volume · 9/0 brightness · +/- fisheye FOV / screen size · Q quit")
-        print("[player]           Z video info · X Smooth Mode")
+        print("[player]           Z video info · X Smooth Mode · K benchmark")
         print("[player]           debug: P prediction · [/] lookahead · T lookahead mode · S scanout · C chromatic")
     }
 
@@ -2565,7 +2720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let deskScreen = NSScreen.screens.first {
             !$0.localizedName.localizedCaseInsensitiveContains("PS VR2")
         } ?? NSScreen.main!
-        let size = NSSize(width: 620, height: 666)
+        let size = NSSize(width: 620, height: 700)
         let frame = NSRect(
             x: deskScreen.visibleFrame.maxX - size.width - 24,
             y: deskScreen.visibleFrame.minY + 24,
@@ -2630,6 +2785,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let info = NSButton(title: "Video Info (Z)", target: self,
                             action: #selector(toggleInfoFromRemote))
         grid.addRow(with: [label("Playback tools", color: .secondaryLabelColor), smooth, info])
+        let report = NSButton(title: "Open report", target: self,
+                              action: #selector(openBenchmarkReport))
+        benchmarkReportButton = report
+        let benchmarkValue = label("Ready")
+        benchmarkValue.lineBreakMode = .byTruncatingMiddle
+        controlValues["benchmark"] = benchmarkValue
+        let run = NSButton(title: "Benchmark (K)", target: self,
+                           action: #selector(toggleBenchmarkFromRemote))
+        grid.addRow(with: [report, benchmarkValue, run])
         addHeader("Image")
         addRow("Projection", id: "proj", key: "F")
         addRow("Stereo", id: "stereo", key: "G")
@@ -2690,6 +2854,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateControlStatus()
     }
 
+    @objc private func toggleBenchmarkFromRemote() {
+        renderer?.toggleBenchmark()
+        updateControlStatus()
+    }
+
+    @objc private func openBenchmarkReport() {
+        guard let url = renderer?.benchmarkReportURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     @objc private func toggleInfoFromRemote() {
         renderer?.overlay?.toggleVideoInfo()
     }
@@ -2726,6 +2900,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         set("rate", String(format: "%g×", r.playbackRate))
         smoothButton?.state = r.smoothPacing ? .on : .off
+        set("benchmark", r.benchmarkStatus)
+        benchmarkReportButton?.isEnabled = r.benchmarkReportURL != nil
 
         let cfg = r.config
         set("proj", cfg.projection.label)
