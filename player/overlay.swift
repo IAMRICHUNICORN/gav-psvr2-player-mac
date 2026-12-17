@@ -36,7 +36,7 @@ final class UIOverlay {
     private enum ButtonAction {
         case ui(UIAction)
         case pickerEntry(Int)
-        case pickerUp, pickerDown, pickerCancel, pickerDrives
+        case pickerUp, pickerDown, pickerCancel, pickerDrives, pickerBrowse, pickerMovies
         case stopVideo // close the file and return to the list
         case timeline
         // "Format" submenu: explicit selection instead of cycling
@@ -90,6 +90,7 @@ final class UIOverlay {
     private var pickerDir = FileManager.default.homeDirectoryForCurrentUser
     private var pickerEntries: [PickerEntry] = []
     private var pickerScroll = 0
+    private var pickerHome = false
     private let pickerRows = 6
     // mkv is remuxed to an MP4 next to it on open (see Remuxer)
     private let videoExtensions: Set<String> = ["mp4", "m4v", "mov", "mkv"]
@@ -322,8 +323,34 @@ final class UIOverlay {
         }
     }
 
+    // Start in the headset without touching any remembered protected folder.
+    // The user's explicit selection starts the directory I/O.
+    func showPickerHome() {
+        if loading { cancelDirectoryRead(); return }
+        mode = .picker
+        pickerHome = true
+        pickerEntries = []
+        pickerScroll = 0
+        metaCache.cancelPending()
+        buildPickerButtons()
+        if !active { show() }
+        redrawSoon()
+    }
+
+    // FileManager may be blocked inside macOS or on an unreachable disk.
+    // Invalidate its result rather than blocking the UI waiting for the worker.
+    func cancelDirectoryRead() {
+        guard loading else { return }
+        loadToken += 1
+        loading = false
+        releasedForDialog = false
+        clearOSD()
+        showPickerHome()
+        onWindowLevelRequest?(true)
+        print("[player] Folder read cancelled — returned to headset picker")
+    }
+
     func openPicker(startDir: URL? = nil) {
-        onPrepareAccess?() // before probing a saved folder, which can trigger a system prompt
         mode = .picker
         var dir = startDir
         if dir == nil, let current = currentFile {
@@ -333,16 +360,10 @@ final class UIOverlay {
             currentFile = URL(fileURLWithPath: saved)
         }
         if dir == nil, let saved = UserDefaults.standard.string(forKey: "lastDir") {
-            let url = URL(fileURLWithPath: saved)
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                dir = url
-            }
+            dir = URL(fileURLWithPath: saved)
         }
         if dir == nil {
-            let movies = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies")
-            dir = FileManager.default.fileExists(atPath: movies.path)
-                ? movies : FileManager.default.homeDirectoryForCurrentUser
+            dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies")
         }
         loadDir(dir!)
         if !active {
@@ -352,6 +373,8 @@ final class UIOverlay {
     }
 
     private func loadDir(_ dir: URL) {
+        guard !loading else { return }
+        pickerHome = false
         // Remember where we stopped in the folder we are leaving
         if !pickerEntries.isEmpty {
             scrollMemory[pickerDir.path] = pickerScroll
@@ -382,9 +405,21 @@ final class UIOverlay {
 
             // Resolve symlinks: /Volumes/Macintosh HD points to /
             let target = dir.resolvingSymlinksInPath()
-            let contents = (try? FileManager.default.contentsOfDirectory(
-                at: target, includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles])) ?? []
+            let contents: [URL]
+            do {
+                contents = try FileManager.default.contentsOfDirectory(
+                    at: target, includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles])
+            } catch {
+                let reason = error.localizedDescription
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.loadToken == token else { return }
+                    self.cancelDirectoryRead()
+                    self.showOSD("Folder unavailable — choose another folder", duration: 5)
+                    print("[player] Folder read failed: \(reason)")
+                }
+                return
+            }
 
             var dirs: [PickerEntry] = []
             var files: [PickerEntry] = []
@@ -432,6 +467,24 @@ final class UIOverlay {
         let x0 = 24.0, gap = 8.0
         let w = Double(Self.texW) - 48.0
         let rowH = 54.0
+
+        if pickerHome {
+            let homeActions: [(String, ButtonAction)] = [
+                ("Browse last folder", .pickerBrowse),
+                ("Movies folder", .pickerMovies),
+                ("Drives", .pickerDrives)
+            ]
+            for (i, item) in homeActions.enumerated() {
+                buttons.append(Button(
+                    rect: CGRect(x: x0, y: 330 - Double(i) * 90, width: w, height: 70),
+                    label: { item.0 }, action: item.1))
+            }
+            if renderer?.video != nil {
+                buttons.append(Button(rect: CGRect(x: x0, y: 10, width: w, height: 56),
+                                      label: { "Back to video" }, action: .pickerCancel))
+            }
+            return
+        }
 
         for i in 0..<pickerRows {
             let idx = pickerScroll + i
@@ -545,7 +598,7 @@ final class UIOverlay {
             // Lower the window: the access dialog could be under it
             onWindowLevelRequest?(false)
             // Stays until the dialog is answered (cleared at the end of loadDir)
-            showOSD("Confirm access in the dialog on the main monitor", duration: 3600)
+            showOSD("Disk access waiting — allow or cancel on the monitor", duration: 3600)
             print("[player] Volume read is taking long — macOS is probably waiting for access permission.")
             print("[player] The dialog should appear on the monitor; if it is not there, click")
             print("[player] \"Open access settings\" in the hint window on the monitor.")
@@ -566,7 +619,7 @@ final class UIOverlay {
         if !active && hmdWorn && NSApp.isActive && renderer?.video == nil
             && renderer?.passthrough?.active != true {
             if mode != .picker {
-                openPicker()
+                showPickerHome()
             } else {
                 show()
             }
@@ -718,6 +771,10 @@ final class UIOverlay {
             scrollPicker(rows: -pickerRows)
         case .pickerDown:
             scrollPicker(rows: pickerRows)
+        case .pickerBrowse:
+            openPicker()
+        case .pickerMovies:
+            openPicker(startDir: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies"))
         case .pickerDrives:
             loadDir(URL(fileURLWithPath: "/Volumes"))
             redrawSoon()
@@ -925,7 +982,7 @@ final class UIOverlay {
         case .picker:
             let path = pickerDir.path
             let shown = path.count > 52 ? "…" + path.suffix(51) : path
-            drawText(loading ? "Reading… " + shown : shown,
+            drawText(pickerHome ? "Choose video folder" : (loading ? "Reading… " + shown : shown),
                      in: topRect, size: 26, color: NSColor(white: 0.75, alpha: 1))
         case .format:
             drawText("Playback format", in: topRect, size: 30,
