@@ -72,6 +72,15 @@ final class UIOverlay {
 
     weak var renderer: Renderer?
     var onOpenFile: ((URL) -> Void)?
+    var onPrepareAccess: (() -> Void)?
+    var isReadingDirectory: Bool { loading }
+    private var desktopInteraction = false
+
+    func setDesktopInteraction(_ enabled: Bool) {
+        desktopInteraction = enabled
+        if enabled { releaseMouse() }
+        else if active { captureMouse() }
+    }
     // true — window on top of everything (normal mode), false — lower it
     // so the system access dialog doesn't end up under our window
     var onWindowLevelRequest: ((Bool) -> Void)?
@@ -314,6 +323,7 @@ final class UIOverlay {
     }
 
     func openPicker(startDir: URL? = nil) {
+        onPrepareAccess?() // before probing a saved folder, which can trigger a system prompt
         mode = .picker
         var dir = startDir
         if dir == nil, let current = currentFile {
@@ -351,6 +361,7 @@ final class UIOverlay {
         pickerEntries = []
         metaCache.cancelPending() // thumbnails of the folder we left are no longer needed
         loading = true
+        onPrepareAccess?() // focus desktop and release mouse before protected I/O
         loadStarted = CACurrentMediaTime()
         loadToken += 1
         let token = loadToken
@@ -407,10 +418,9 @@ final class UIOverlay {
                 self.restoreScroll()
                 if self.releasedForDialog {
                     self.releasedForDialog = false
-                    self.onWindowLevelRequest?(true)
-                    self.captureMouse()
                     self.clearOSD() // dialog answered — remove the hint
                 }
+                self.onWindowLevelRequest?(true) // also restore after an ordinary fast read
                 self.buildPickerButtons()
                 self.redrawSoon()
             }
@@ -496,7 +506,7 @@ final class UIOverlay {
             lastButtonHeld = CACurrentMediaTime()
         }
 
-        if moved && NSApp.isActive {
+        if moved && NSApp.isActive && !desktopInteraction {
             lastActivity = CACurrentMediaTime()
             if active && !rightHeld {
                 cursorU = min(1 + Self.marginU, max(-Self.marginU, cursorU + Double(dx) / 900.0))
@@ -539,6 +549,15 @@ final class UIOverlay {
             print("[player] Volume read is taking long — macOS is probably waiting for access permission.")
             print("[player] The dialog should appear on the monitor; if it is not there, click")
             print("[player] \"Open access settings\" in the hint window on the monitor.")
+        }
+
+        // Do not recapture the desktop mouse while a native dialog is open.
+        if desktopInteraction {
+            if osdDirty {
+                osdDirty = false
+                redraw()
+            }
+            return
         }
 
         // Without an open video the hidden panel means an empty gray scene:
@@ -609,7 +628,8 @@ final class UIOverlay {
     }
 
     private func captureMouse() {
-        guard captureEnabled, hmdWorn, !mouseCaptured else { return }
+        guard captureEnabled, hmdWorn, active, NSApp.isActive,
+              !desktopInteraction, !loading, !mouseCaptured else { return }
         mouseCaptured = true
         savedMousePos = CGEvent(source: nil)?.location
         if let warp = warpPoint {
@@ -641,7 +661,7 @@ final class UIOverlay {
     func hide() {
         guard active else { return }
         active = false
-        releasedForDialog = false
+        // Directory-access state survives panel hiding / headset removal.
         // The format submenu doesn't survive hiding the panel
         if mode == .format || mode == .info {
             mode = .controls
