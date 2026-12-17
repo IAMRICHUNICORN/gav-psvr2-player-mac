@@ -1431,6 +1431,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var benchmark: BenchmarkRun?
     private(set) var benchmarkStatus = "Ready"
     private(set) var benchmarkReportURL: URL?
+    private(set) var benchmarkReportText: String?
 
     func toggleBenchmark() {
         if benchmark != nil {
@@ -1532,6 +1533,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             lines.append("Native video output statistics unavailable (AVFoundation)")
         }
         let report = lines.joined(separator: "\n") + "\n"
+        benchmarkReportText = report
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/UNICORN-VR-Benchmark-latest.txt")
         do {
@@ -2053,7 +2055,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let lat = Double(max(statLatCount, 1))
             renderStatsLabel = String(format: "%.1f render fps / %.0f Hz · GPU %.2f ms",
                                       fps, Double(panelHz), statGpuTime / n * 1000)
-            renderTimingLabel = String(format: "Max gap %.1f ms · misses %d (last ~2 s)",
+            renderTimingLabel = String(format: "Max gap %.1f ms · missed refreshes %d (last ~2 s)",
                                        statGapMax * 1000, statMissed)
             // cpu: main-thread time per frame avg/max; gap: longest interval
             // between frames; lat: pose sample -> scanout start avg (min..max);
@@ -2430,10 +2432,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var playerView: PlayerView?
     var accessHelperWindow: NSWindow?
     private var desktopPickerActive = false
+    private var desktopReportActive = false
     private var fileAccessDepth = 0
 
     private var desktopAccessPending: Bool {
-        desktopPickerActive || fileAccessDepth > 0 || accessHelperWindow != nil
+        desktopPickerActive || desktopReportActive || fileAccessDepth > 0 || accessHelperWindow != nil
             || renderer?.overlay?.isReadingDirectory == true
     }
     // Remote-control window on the regular monitor: holds keyboard focus so
@@ -2442,7 +2445,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Value fields in the remote's table, by row identifier
     var controlValues: [String: NSTextField] = [:]
     private var smoothButton: NSButton?
-    private var benchmarkReportButton: NSButton?
     var statusTimer: Timer?
     // MKV being remuxed before playback (one at a time)
     var remuxer: Remuxer?
@@ -2786,8 +2788,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addHeader("Playback")
         let openFile = NSButton(title: "Open video…", target: self,
                                 action: #selector(openVideoFromDesktop))
+        let logButton = NSButton(title: "Open log", target: self,
+                                 action: #selector(openPlayerLog))
         grid.addRow(with: [label("Choose file", color: .secondaryLabelColor), openFile,
-                           NSGridCell.emptyContentView])
+                           logButton])
         addRow("File", id: "file", key: "")
         addRow("Position", id: "pos", key: "Space · ←/→")
         addRow("Volume", id: "vol", key: "↑/↓")
@@ -2800,7 +2804,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         grid.addRow(with: [label("Playback tools", color: .secondaryLabelColor), smooth, info])
         let report = NSButton(title: "Open report", target: self,
                               action: #selector(openBenchmarkReport))
-        benchmarkReportButton = report
         let benchmarkValue = label("Ready")
         benchmarkValue.lineBreakMode = .byTruncatingMiddle
         controlValues["benchmark"] = benchmarkValue
@@ -2895,8 +2898,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openBenchmarkReport() {
-        guard let url = renderer?.benchmarkReportURL else { return }
-        NSWorkspace.shared.open(url)
+        let saved = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/UNICORN-VR-Benchmark-latest.txt")
+        let current = renderer?.benchmarkReportText
+        let previous = try? String(contentsOf: saved, encoding: .utf8)
+        let status = renderer?.benchmarkStatus ?? "Not started"
+        if let report = current ?? previous {
+            showDiagnosticSheet(title: "Latest completed benchmark",
+                                body: "Current status: \(status)\n\n" + report)
+        } else {
+            showDiagnosticSheet(title: "Benchmark",
+                                body: "Current status: \(status)\n\nNo completed report yet. Open a video, press K, and keep the headset on for 60 uninterrupted seconds. The report will be available here after completion.")
+        }
+    }
+
+    @objc private func openPlayerLog() {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/UNICORN-VR.log")
+        var output = "No player log found at \(url.path)"
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let size = try file.seekToEnd()
+            let limit: UInt64 = 65_536
+            try file.seek(toOffset: size > limit ? size - limit : 0)
+            let data = try file.read(upToCount: Int(limit)) ?? Data()
+            output = (size > limit ? "(Last 64 KiB of log)\n\n" : "") + String(decoding: data, as: UTF8.self)
+        } catch {
+            output += "\n\(error.localizedDescription)"
+        }
+        showDiagnosticSheet(title: "Player log", body: output)
+    }
+
+    // Display and copy diagnostics on our own desktop Remote. No new app
+    // window can accidentally open on the headset, and the keyboard is free.
+    private func showDiagnosticSheet(title: String, body: String) {
+        guard !desktopPickerActive, !desktopReportActive,
+              let parent = (controlWindow ?? (window as NSWindow?)),
+              parent.attachedSheet == nil else { return }
+        desktopReportActive = true
+        prepareDesktopAccess()
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Copy text")
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 540, height: 330))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let text = NSTextView(frame: scroll.contentView.bounds)
+        text.isEditable = false
+        text.isSelectable = true
+        text.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.string = body
+        text.minSize = NSSize(width: 0, height: 0)
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        alert.beginSheetModal(for: parent) { [weak self] response in
+            if response == .alertSecondButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(body, forType: .string)
+            }
+            self?.desktopReportActive = false
+            self?.finishDesktopAccess()
+        }
     }
 
     @objc private func toggleInfoFromRemote() {
@@ -2936,7 +3006,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set("rate", String(format: "%g×", r.playbackRate))
         smoothButton?.state = r.smoothPacing ? .on : .off
         set("benchmark", r.benchmarkStatus)
-        benchmarkReportButton?.isEnabled = r.benchmarkReportURL != nil
 
         let cfg = r.config
         set("proj", cfg.projection.label)
