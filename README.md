@@ -6,6 +6,7 @@ Development fork of [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-p
 
 - **Smooth Mode** can now be switched during playback without reopening the file. Press **X**, click the checkbox in the desktop Remote, or use **Smooth Mode** in the headset's Format or Video Info panel. The setting is remembered between launches (default ON for a fresh preference); command-line flags `--normal-pacing` and `--smooth` override the saved preference at launch.
 - **Video Info (Z)** opens or closes a live panel over the video in the headset. It is also available via the headset control panel and desktop Remote. The player continues playback; the panel remains open until dismissed, the headset is removed, or the app loses focus. It reports filename, source codec/resolution/nominal frame rate/estimated bitrate when track metadata is available, decoded buffer format and dimensions, active backend, libav video output FPS and queue, active VR projection/stereo, renderer FPS and panel Hz, GPU time, frame gap and missed refreshes. The two FPS measurements describe different stages. Both X and Z are single-letter shortcuts using the active keyboard layout (including Czech QWERTZ); Command is not required. Holding a key does not repeatedly toggle the setting.
+- **Playback benchmark (K)**: start/cancel a repeatable 60-second performance run using K or the desktop Remote. It waits until the headset is worn, tracking is connected and video is playing. Removing the headset, pausing, or changing Smooth Mode resets the measurement so each report represents a continuous run at one pacing setting. Avoid seeking or changing other settings during a run. At completion the Remote displays the result and enables Open report; the latest report is also saved to `~/Library/Logs/UNICORN-VR-Benchmark-latest.txt`. A fresh run can be started without restarting the application. Queue depth is sampled at report boundaries, not monitored for every transient underflow.
 - Source dimensions, decoder selection, audio clock, stereo projection and shader pipeline are unchanged from 0.4. Smooth Mode still changes the same queue-drain policy, not image quality. An extended presentation queue may increase tracking latency.
 
 This branch is a candidate: source review only, not yet built or run on macOS/PSVR2. Verify keyboard shortcuts, buttons, persistence, playback and performance before replacing 0.4. Images below remain upstream illustrations.
@@ -177,7 +178,7 @@ view) · `B` camera view (`M` stereo/mono, `,`/`.` convergence) ·
 `F` projection · `G` stereo · `V` vertical flip · `,`/`.` stereo depth (pushes
 an uncomfortably close scene away; separate from camera convergence) ·
 `←/→` ±15 s · `↑/↓` volume · `9`/`0` headset brightness ·
-`+/-` fisheye FOV, flat screen size or camera lens angle · `Z` video info · `X` Smooth Mode · `Q` quit.
+`+/-` fisheye FOV, flat screen size or camera lens angle · `Z` video info · `X` Smooth Mode · `K` benchmark · `Q` quit.
 Mouse: move — panel · click — select · right-drag — tilt scene ·
 wheel — scroll list. Trackpad: two-finger scroll — list, two-finger
 press-drag — tilt scene.
