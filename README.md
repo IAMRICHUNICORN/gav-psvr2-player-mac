@@ -1,13 +1,21 @@
-# UNICORN VR Player 0.4 for macOS and PSVR2
+# UNICORN VR Player 0.5 (development candidate) for macOS and PSVR2
 
 Development fork of [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov, based on commit `2dea230c5b300bc24e34d47ed50c731ff51f04da`. Original headset tracking, projection, stereo rendering and controls are retained.
+
+## What's new in 0.5 — development candidate
+
+- **Smooth Mode** can now be switched during playback without reopening the file. Press **Command-S (⌘S)**, click the checkbox in the desktop Remote, or use **Smooth Mode** in the headset's Format or Video Info panel. The setting is remembered between launches (default ON for a fresh preference); command-line flags `--normal-pacing` and `--smooth` override the saved preference at launch.
+- **Video Info (⌘I)** opens or closes a live panel over the video in the headset. It is also available via the headset control panel and desktop Remote. The player continues playback; the panel remains open until dismissed, the headset is removed, or the app loses focus. It reports filename, source codec/resolution/nominal frame rate/estimated bitrate when track metadata is available, decoded buffer format and dimensions, active backend, libav video output FPS and queue, active VR projection/stereo, renderer FPS and panel Hz, GPU time, frame gap and missed refreshes. The two FPS measurements describe different stages.
+- Source dimensions, decoder selection, audio clock, stereo projection and shader pipeline are unchanged from 0.4. Smooth Mode still changes the same queue-drain policy, not image quality. An extended presentation queue may increase tracking latency.
+
+This branch is a candidate: source review only, not yet built or run on macOS/PSVR2. Verify keyboard shortcuts, buttons, persistence, playback and performance before replacing 0.4. Images below remain upstream illustrations.
 
 ## What's new in 0.4
 
 - Native, in-process FFmpeg/libav software video decoding (no raw-video subprocess or temporary audio extraction); dav1d preferred for AV1.
 - Automatic selection for AV1 and H.264 with either dimension above 4096 pixels, when an AVFoundation-readable audio track can be composed. Other files use the original AVFoundation path. `--libav` requests software decoding for other codecs too, subject to that audio requirement.
 - A six-frame, timestamp-driven queue with asynchronous decode and seek handling, using AVPlayer's audio clock. Metal-compatible CoreVideo buffers at the original frame dimensions (NV12 for 8-bit, P010 for greater bit depths). No intentional spatial downscale or re-encoding in the native playback path.
-- Smooth pacing is enabled by default: it disables the upstream periodic deliberate queue-drain frame drop. Use `--normal-pacing` to restore the upstream policy. Deep presentation queues can increase latency; this is a trade-off, not a guarantee of zero dropped frames.
+- Smooth pacing was enabled by default in 0.4: it disables the upstream periodic deliberate queue-drain frame drop. Use `--normal-pacing` to restore the upstream policy. Deep presentation queues can increase latency; this is a trade-off, not a guarantee of zero dropped frames.
 - Additional timing diagnostics (`[libav]`, `[stat]` and `[pacing]`), separate bundle identifier `local.unicorn.vrplayer`, and separate log.
 - Finder/Dock launch and Open With support. The bundle is locally ad-hoc signed, not notarized or self-contained: it uses the installed Homebrew libraries.
 
@@ -121,12 +129,12 @@ Requires an Apple Silicon Mac, a compatible macOS SDK (Xcode Command Line Tools)
 ```sh
 xcode-select --install # only if command line tools are not already installed
 brew install ffmpeg libusb
-git clone https://github.com/IAMRICHUNICORN/gav-psvr2-player-mac.git
+git clone --branch unicorn-v0.5 --single-branch https://github.com/IAMRICHUNICORN/gav-psvr2-player-mac.git
 cd gav-psvr2-player-mac/player
 make -j4
 mkdir -p "$HOME/Applications"
-ditto PSVR2Player.app "$HOME/Applications/UNICORN VR Player.app"
-open "$HOME/Applications/UNICORN VR Player.app"
+ditto PSVR2Player.app "$HOME/Applications/UNICORN VR Player 0.5.app"
+open "$HOME/Applications/UNICORN VR Player 0.5.app"
 ```
 
 Run the first command separately if needed and complete Apple's installer before building. If updating a previous build, quit the player and run `make clean` before `make -j4`. Homebrew libraries must remain installed at runtime. A Finder launch does not require Terminal after installation. Connect the headset, set it to an extended (not mirrored) 4000×2040 display at 120 Hz, and grant requested file permissions and optional Accessibility permission for automatic window relocation. Do not disable macOS security protections.
@@ -169,7 +177,7 @@ view) · `B` camera view (`M` stereo/mono, `,`/`.` convergence) ·
 `F` projection · `G` stereo · `V` vertical flip · `,`/`.` stereo depth (pushes
 an uncomfortably close scene away; separate from camera convergence) ·
 `←/→` ±15 s · `↑/↓` volume · `9`/`0` headset brightness ·
-`+/-` fisheye FOV, flat screen size or camera lens angle · `Q` quit.
+`+/-` fisheye FOV, flat screen size or camera lens angle · `⌘I` video info · `⌘S` Smooth Mode · `Q` quit.
 Mouse: move — panel · click — select · right-drag — tilt scene ·
 wheel — scroll list. Trackpad: two-finger scroll — list, two-finger
 press-drag — tilt scene.
