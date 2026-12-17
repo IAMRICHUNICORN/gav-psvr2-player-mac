@@ -255,7 +255,7 @@ final class UIOverlay {
                 "Smooth Mode: \(self?.renderer?.smoothPacing == true ? "ON" : "OFF")"
             }, action: .toggleSmooth, highlighted: renderer?.smoothPacing == true),
             Button(rect: CGRect(x: 530, y: 14, width: 470, height: 56),
-                   label: { "Close · ⌘I" }, action: .infoDone)
+                   label: { "Close · Z" }, action: .infoDone)
         ]
     }
 
@@ -911,7 +911,7 @@ final class UIOverlay {
             drawText("Playback format", in: topRect, size: 30,
                      color: NSColor(white: 0.92, alpha: 1))
         case .info:
-            drawText("Video Info · ⌘I", in: topRect, size: 30,
+            drawText("Video Info · Z", in: topRect, size: 30,
                      color: NSColor(white: 0.92, alpha: 1))
             drawVideoInfo()
         }
