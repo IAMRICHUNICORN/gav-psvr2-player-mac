@@ -733,6 +733,13 @@ final class VideoSource {
         let now = Date().timeIntervalSince1970
         if now - lastClockRead >= 0.08 {
             lastClockRead = now
+            if !FileManager.default.fileExists(atPath: directory.path) {
+                if !streamEnded {
+                    streamEnded = true
+                    DispatchQueue.main.async { [weak self] in self?.onEnd?() }
+                }
+                return nil
+            }
             if let data = try? Data(contentsOf: directory.appendingPathComponent("clock.json")),
                let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let time = fields["time"] as? Double, let rate = fields["rate"] as? Double,
@@ -2907,6 +2914,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         browserValue.lineBreakMode = .byTruncatingTail
         controlValues["browser"] = browserValue
         grid.addRow(with: [label("Browser", color: .secondaryLabelColor), brave, browserValue])
+        let localFiles = NSButton(title: "Local files / exit Brave", target: self,
+                                  action: #selector(exitBraveToFiles))
+        grid.addRow(with: [NSGridCell.emptyContentView, localFiles, NSGridCell.emptyContentView])
         addHeader("Image")
         addRow("Projection", id: "proj", key: "F")
         addRow("Stereo", id: "stereo", key: "G")
@@ -3169,20 +3179,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingMSE = nil
     }
 
+    // Y always means return to Brave; do not accidentally exit after an automatic return.
     @objc func toggleBraveFromRemote() {
+        guard let r = renderer else { return }
+        if r.braveMode && (pendingMSE != nil || r.braveCapture?.hasLiveCapture == true) {
+            NSRunningApplication.runningApplications(withBundleIdentifier: BraveCapture.bundleID).first?.activate(options: [])
+            return
+        }
+        enterBrave()
+    }
+
+    @objc func exitBraveToFiles() {
         cancelPendingMSE()
         guard let r = renderer else { return }
-        if r.braveMode {
-            r.braveMode = false
-            r.braveCapture?.stop(forgetWindow: true)
-            r.overlay?.captureEnabled = true
-            r.overlay?.openPicker()
-            browserStatus = "Ready"
-            NSApp.activate(ignoringOtherApps: true)
-            controlWindow?.makeKeyAndOrderFront(nil)
-        } else {
-            enterBrave()
-        }
+        r.video?.onEnd = nil
+        r.video?.stop()
+        r.video = nil
+        browserPlayback = false
+        r.onReturnToBrave = nil
+        r.braveMode = false
+        r.braveCapture?.stop(forgetWindow: true)
+        r.overlay?.captureEnabled = true
+        r.overlay?.openPicker()
+        browserStatus = "Ready"
+        NSApp.activate(ignoringOtherApps: true)
+        controlWindow?.makeKeyAndOrderFront(nil)
     }
 
     private func enterBrave() {
@@ -3202,6 +3223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         remuxer?.cancel()
         remuxer = nil
         if r.passthrough?.active == true { r.togglePassthrough() }
+        r.video?.onEnd = nil
         r.video?.stop()
         r.video = nil
         browserPlayback = false
@@ -3288,6 +3310,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let directory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/UNICORN VR Browser 061/sessions")
             .appendingPathComponent(session)
+        // A new explicit browser handoff may replace a stream that is still
+        // waiting for its old relay to close.
+        if r.video?.isBrowserStream == true { enterBrave() }
         guard r.braveMode else {
             browserStatus = "Open Brave in VR first, then arm MSE again"
             _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
@@ -3324,7 +3349,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.browserPlayback = true
                 self.browserStatus = "MSE native · Brave audio/controls · F/G · Y returns"
                 r.onReturnToBrave = { [weak self] in self?.enterBrave() }
-                source.onEnd = { [weak self] in self?.enterBrave() }
+                source.onEnd = { [weak self, weak source] in
+                    guard let self, let source, self.renderer?.video === source else { return }
+                    self.enterBrave()
+                }
                 self.controlWindow?.makeKeyAndOrderFront(nil)
                 print("[mse] original compressed relay opened; browser clock")
             }

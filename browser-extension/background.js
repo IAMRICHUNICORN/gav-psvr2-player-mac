@@ -3,9 +3,11 @@
 const HOST = "local.unicorn.vrplayer.browserlab061";
 const busy = new Set();
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(async () => {
+  await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({id: "vr-video", title: "Play video in UNICORN VR", contexts: ["video", "link"]});
-  chrome.contextMenus.create({id: "vr-mse", title: "UNICORN VR: arm MSE (reload page)", contexts: ["page","video"]});
+  chrome.contextMenus.create({id: "vr-mse", title: "UNICORN VR: play / restart MSE (reload page)", contexts: ["page","video"]});
+  chrome.contextMenus.create({id: "vr-mse-stop", title: "UNICORN VR: stop MSE / return", contexts: ["page","video"]});
 });
 
 async function badge(text, color = "#2563eb") {
@@ -81,13 +83,17 @@ async function pauseMatching(tabId, url) {
   }).catch(() => {});
 }
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "vr-mse-stop") {
+    await transition(async () => { await disarmMSE("Stopped by user"); await badge(""); }).catch(fail);
+    return;
+  }
   if (info.menuItemId === "vr-mse") {
     try {
       const url = new URL(tab.url);
       const origin = url.origin+"/*";
       // Request during the context menu gesture, before asynchronous inspection.
       if (!(await chrome.permissions.request({origins:[origin]}))) throw Error("Site permission declined.");
-      await armMSE(tab, true);
+      await transition(() => armMSE(tab));
     } catch (error) { await fail(error); }
     return;
   }
@@ -112,7 +118,7 @@ chrome.action.onClicked.addListener(async tab => {
       }
     });
     if (typeof result.result === "string" && result.result.startsWith("blob:")) {
-      await armMSE(tab);
+      await transition(() => armMSE(tab));
       return;
     }
     const direct = directVideo(result.result);
@@ -124,86 +130,130 @@ chrome.action.onClicked.addListener(async tab => {
 
 const MSE_IDS = ["unicorn-mse-main-061", "unicorn-mse-relay-061"];
 let currentMSE = null;
-async function disarmMSE(reason = "Stopped") {
+let lifecycle = Promise.resolve();
+// All state mutations are serialized. Old native/relay callbacks must not
+// unregister scripts or revoke permissions for a replacement session.
+function transition(work) {
+  const result = lifecycle.then(work);
+  lifecycle = result.catch(() => {});
+  return result;
+}
+async function disarmMSE(reason = "Stopped", preserveOrigin = null) {
   const previous = currentMSE || (await chrome.storage.session.get("mseArmed061")).mseArmed061;
   currentMSE = null;
-  if (previous?.native) {
-    try { previous.native.postMessage({kind:"stop"}); } catch (_) {}
-    previous.native.disconnect();
-  }
   try { previous?.relay?.postMessage({kind:"stop"}); } catch (_) {}
+  try { previous?.relay?.disconnect(); } catch (_) {}
+  try { previous?.native?.postMessage({kind:"stop"}); } catch (_) {}
+  try { previous?.native?.disconnect(); } catch (_) {}
   await chrome.storage.session.remove("mseArmed061");
   await chrome.scripting.unregisterContentScripts({ids:MSE_IDS}).catch(()=>{});
-  if (previous?.origin) await chrome.permissions.remove({origins:[previous.origin]}).catch(()=>{});
+  if (previous?.origin && previous.origin !== preserveOrigin)
+    await chrome.permissions.remove({origins:[previous.origin]}).catch(()=>{});
   console.info("UNICORN VR MSE: " + reason);
 }
-async function armMSE(tab, granted = false) {
-  const existing = (await chrome.storage.session.get("mseArmed061")).mseArmed061;
-  if (existing?.tabId === tab.id) { await disarmMSE(); await badge(""); return; }
-  if (existing) { await disarmMSE(); }
+async function armMSE(tab) {
   const page = new URL(tab.url);
-  if (!["http:","https:"].includes(page.protocol)) throw Error("MSE requires an ordinary web page.");
+  if (!tab.id || !["http:","https:"].includes(page.protocol)) throw Error("MSE requires an ordinary web page.");
   const origin = page.origin + "/*";
-  if (!granted && !(await chrome.permissions.contains({origins:[origin]}))) {
-    throw Error("Right-click page → UNICORN VR: arm MSE (reload page) to grant site access.");
+  if (!(await chrome.permissions.contains({origins:[origin]}))) {
+    throw Error("Right-click page → UNICORN VR: play / restart MSE (reload page) to grant site access.");
   }
-  await chrome.scripting.unregisterContentScripts({ids:MSE_IDS}).catch(()=>{});
-  await chrome.scripting.registerContentScripts([
-    {id:MSE_IDS[0], matches:[origin], js:["mse-main.js"], runAt:"document_start", world:"MAIN", persistAcrossSessions:false},
-    {id:MSE_IDS[1], matches:[origin], js:["mse-relay.js"], runAt:"document_start", world:"ISOLATED", persistAcrossSessions:false}
-  ]);
-  currentMSE = {tabId:tab.id,origin};
-  await chrome.storage.session.set({mseArmed061:{tabId:tab.id,origin}});
-  await badge("ARM");
-  // Start at the initialization segment; reload is explicit in the action title/docs.
-  await chrome.tabs.reload(tab.id);
+  // An explicit start always starts, even on the same tab/origin.
+  await disarmMSE("Preparing new session", origin);
+  try {
+    await chrome.scripting.registerContentScripts([
+      {id:MSE_IDS[0], matches:[origin], js:["mse-main.js"], runAt:"document_start", world:"MAIN", persistAcrossSessions:false},
+      {id:MSE_IDS[1], matches:[origin], js:["mse-relay.js"], runAt:"document_start", world:"ISOLATED", persistAcrossSessions:false}
+    ]);
+    const armed = {tabId:tab.id,origin};
+    currentMSE = armed;
+    await chrome.storage.session.set({mseArmed061:armed});
+    await badge("ARM");
+    await chrome.tabs.reload(tab.id);
+  } catch (error) {
+    await disarmMSE("Arm failed");
+    await chrome.permissions.remove({origins:[origin]}).catch(()=>{});
+    throw error;
+  }
+}
+function endSession(session, reason, error = false) {
+  return transition(async () => {
+    if (currentMSE !== session) return;
+    await disarmMSE(reason);
+    await badge(error ? "ERR" : "", error ? "#b91c1c" : "#2563eb");
+  }).catch(console.warn);
 }
 chrome.runtime.onConnect.addListener(port => {
   if (port.name !== "mse061") return;
-  let native = null, accepted = false, active = true;
-  port.onMessage.addListener(async m => {
+  let session = null, active = true;
+  port.onMessage.addListener(m => {
     if (!active) return;
     if (m.kind === "hello") {
-      const armed = (await chrome.storage.session.get("mseArmed061")).mseArmed061;
-      if (!armed || armed.tabId !== port.sender?.tab?.id || port.sender.frameId !== 0 ||
-          currentMSE?.native) { port.postMessage({kind:"stop"}); return; }
-      native = chrome.runtime.connectNative(HOST);
-      currentMSE = {...armed,native,relay:port};
-      accepted = true;
-      native.onMessage.addListener(reply => {
-        if (reply.kind==="ack") port.postMessage({kind:"ack"});
-        if (reply.kind==="started") badge("VR","#15803d");
-        if (reply.kind==="ended") {
-          active=false; disarmMSE("Relay closed"); badge("");
+      transition(async () => {
+        if (!active || session) return;
+        const armed = (await chrome.storage.session.get("mseArmed061")).mseArmed061;
+        if (!active) return;
+        if (!armed || armed.tabId !== port.sender?.tab?.id || port.sender.frameId !== 0 ||
+            currentMSE?.native) {
+          active = false;
+          try { port.postMessage({kind:"stop"}); } catch (_) {}
+          return;
         }
-        if (!reply.ok) {
-          console.warn("UNICORN VR MSE: " + reply.error);
-          badge("ERR","#b91c1c"); active=false; disarmMSE("Relay rejected");
-        }
+        const native = chrome.runtime.connectNative(HOST);
+        session = {...armed,native,relay:port};
+        currentMSE = session;
+        native.onMessage.addListener(reply => {
+          if (!active || currentMSE !== session) return;
+          if (!reply.ok) {
+            active=false; endSession(session, reply.error || "Relay rejected", true); return;
+          }
+          if (reply.kind==="ack") {
+            try { port.postMessage({kind:"ack"}); } catch (_) {}
+          }
+          if (reply.kind==="started") transition(async () => {
+            if (currentMSE === session && active) await badge("VR","#15803d");
+          }).catch(console.warn);
+          if (reply.kind==="ended") {
+            active=false; endSession(session, "Relay closed");
+          }
+        });
+        native.onDisconnect.addListener(() => {
+          const error = chrome.runtime.lastError?.message;
+          if (!active || currentMSE !== session) return;
+          active=false; endSession(session, error || "Native relay disconnected", true);
+        });
+        native.postMessage({kind:"start"});
+        port.postMessage({kind:"armed"});
+      }).catch(error => {
+        active=false;
+        if (session) endSession(session, error.message, true);
+        else console.warn(error);
       });
-      native.onDisconnect.addListener(() => {
-        if (!active || currentMSE?.native !== native) return;
-        active=false; badge("ERR","#b91c1c"); disarmMSE("Native relay disconnected");
-      });
-      native.postMessage({kind:"start"});
-      port.postMessage({kind:"armed"});
-    } else if (accepted && native) {
-      if (m.kind==="stop") { active=false; await disarmMSE(m.reason||"Stopped"); await badge(""); }
-      else if (m.kind==="clock" || m.kind==="chunk") native.postMessage(m);
+    } else if (session && currentMSE === session) {
+      if (m.kind==="stop") {
+        active=false; endSession(session,m.reason||"Stopped");
+      } else if (m.kind==="clock" || m.kind==="chunk") {
+        try { session.native.postMessage(m); }
+        catch(error) { active=false; endSession(session,error.message,true); }
+      }
     }
   });
   port.onDisconnect.addListener(() => {
-    if (accepted && currentMSE?.relay === port) { active=false; disarmMSE("Tab closed"); badge(""); }
+    active=false;
+    if (session) endSession(session,"Tab closed");
   });
 });
-chrome.tabs.onRemoved.addListener(async id => {
-  const armed = (await chrome.storage.session.get("mseArmed061")).mseArmed061;
-  if (armed?.tabId===id) {await disarmMSE(); await badge("");}
+chrome.tabs.onRemoved.addListener(id => {
+  transition(async () => {
+    const armed = (await chrome.storage.session.get("mseArmed061")).mseArmed061;
+    if (armed?.tabId===id) {await disarmMSE("Tab removed"); await badge("");}
+  }).catch(console.warn);
 });
-
-chrome.tabs.onUpdated.addListener(async (id, changes) => {
+chrome.tabs.onUpdated.addListener((id, changes) => {
   if (!changes.url) return;
-  const armed = (await chrome.storage.session.get("mseArmed061")).mseArmed061;
-  if (armed?.tabId !== id) return;
-  if (new URL(changes.url).origin+"/*" !== armed.origin) {await disarmMSE("Origin changed"); await badge("");}
+  transition(async () => {
+    const armed = (await chrome.storage.session.get("mseArmed061")).mseArmed061;
+    if (armed?.tabId !== id) return;
+    if (new URL(changes.url).origin+"/*" !== armed.origin) {await disarmMSE("Origin changed"); await badge("");}
+  }).catch(console.warn);
 });

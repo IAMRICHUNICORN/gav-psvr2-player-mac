@@ -14,6 +14,7 @@ final class BraveCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let texture: MTLTexture
     }
     private var stream: SCStream?
+    var hasLiveCapture: Bool { stream != nil }
     private var generation = 0
     private(set) var windowID: CGWindowID?
     private let pixelLock = NSLock()
@@ -81,7 +82,9 @@ final class BraveCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 let front = order.compactMap { id in candidates.first { $0.windowID == id } }.first
                 let selected: SCWindow?
                 if let original = self.windowID {
-                    selected = candidates.first { $0.windowID == original }
+                    // If the previous Brave window was closed, use the active
+                    // Brave window instead of getting stuck with a stale ID.
+                    selected = candidates.first { $0.windowID == original } ?? front ?? candidates.first
                 } else {
                     selected = front ?? candidates.first
                 }
