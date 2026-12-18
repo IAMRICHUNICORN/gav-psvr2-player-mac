@@ -752,7 +752,10 @@ final class VideoSource {
             }
             return nil
         }
-        return max(0, clock.time + (clock.paused ? 0 : min(0.25, max(0, now-clock.updated))*clock.rate))
+        // Background Brave tabs can publish their clock at ~1 Hz. Keep the
+        // media clock continuous between those samples (the 2s stale guard
+        // above still stops a disconnected relay). Paused samples never advance.
+        return max(0, clock.time + (clock.paused ? 0 : min(1.5, max(0, now-clock.updated))*clock.rate))
     }
 
     private(set) var sourceInfo = "Reading track metadata…"
