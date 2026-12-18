@@ -2523,7 +2523,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
     var playerView: PlayerView?
-    private var nativeFolderAccessActive = false
+    private var nativeFolderAccessDepth = 0
+    private var nativeFolderAccessActive: Bool { nativeFolderAccessDepth > 0 }
+    private var restoreHeadsetAfterNativeAccess = false
     // Remote-control window on the regular monitor: holds keyboard focus so
     // system dialogs open on a visible screen, not inside the headset
     var controlWindow: NSWindow?
@@ -2749,9 +2751,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.isPaused = false
         }
 
-        // No file — open the picker in the headset right away
-        if videoURL == nil {
-            overlay.openPicker()
+        // Browser Lab must not enumerate the remembered folder at startup.
+        // It might be protected by macOS, even if the user only wants Brave.
+        if videoURL == nil && pendingBraveRequest == nil {
+            overlay.captureEnabled = false
+            overlay.hide()
+            overlay.showOSD("Remote: Brave in VR (Y) or Local files", duration: 8)
+            browserStatus = "Choose Brave in VR or Local files"
         }
         if let request = pendingBraveRequest {
             pendingBraveRequest = nil
@@ -2828,8 +2834,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // grouped like typical app preferences. It also holds keyboard focus so
     // system dialogs stay visible
     private func makeControlWindow() {
+        let headsetNumber = Self.findVRScreen()?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let deskScreen = NSScreen.screens.first {
-            !$0.localizedName.localizedCaseInsensitiveContains("PS VR2")
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber) != headsetNumber
         } ?? NSScreen.main!
         let size = NSSize(width: 690, height: 762)
         let frame = NSRect(
@@ -3154,20 +3161,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Keep the VR window visible, as in the locally validated 0.4.1.
     // Use the existing desktop Remote, not a custom permission window.
     private func beginNativeFolderAccess() {
-        nativeFolderAccessActive = true
+        nativeFolderAccessDepth += 1
+        guard nativeFolderAccessDepth == 1 else { return }
         guard let control = controlWindow else { return }
-        window.level = .normal
+        let headset = window.screen ?? Self.findVRScreen()
+        let numberKey = NSDeviceDescriptionKey("NSScreenNumber")
+        let headsetID = headset?.deviceDescription[numberKey] as? NSNumber
+        let desktop = NSScreen.screens.first {
+            ($0.deviceDescription[numberKey] as? NSNumber) != headsetID
+        }
+        // A merely lowered VR window can still be selected by the system's
+        // privacy dialog. Remove it from the visible window list until the
+        // protected operation returns.
+        renderer?.overlay?.setDiagnosticsVisible(true)
+        restoreHeadsetAfterNativeAccess = window.isVisible
+        window.orderOut(nil)
+        if let desktop {
+            let frame = desktop.visibleFrame
+            let currentID = control.screen?.deviceDescription[numberKey] as? NSNumber
+            if currentID == nil || currentID == headsetID {
+                control.setFrameOrigin(NSPoint(x: frame.midX - control.frame.width / 2,
+                                               y: frame.midY - control.frame.height / 2))
+            }
+            // macOS may choose the display under the pointer for an alert.
+            // Move it only if it is currently on the headset display.
+            if let headsetID, let desktopID = desktop.deviceDescription[numberKey] as? NSNumber,
+               let mouse = CGEvent(source: nil)?.location,
+               CGDisplayBounds(headsetID.uint32Value).contains(mouse) {
+                let bounds = CGDisplayBounds(desktopID.uint32Value)
+                CGWarpMouseCursorPosition(CGPoint(x: bounds.midX, y: bounds.midY))
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        control.deminiaturize(nil)
         control.makeKeyAndOrderFront(nil)
-        print("[player] Native folder access — desktop focus before directory read")
+        print("[player] Native access — headset window hidden, desktop Remote focused")
     }
 
     private func finishNativeFolderAccess() {
-        nativeFolderAccessActive = false
+        guard nativeFolderAccessDepth > 0 else { return }
+        nativeFolderAccessDepth -= 1
+        guard nativeFolderAccessDepth == 0 else { return }
         guard let control = controlWindow else { return }
-        window.level = .mainMenu + 1
-        window.orderFrontRegardless()
+        if restoreHeadsetAfterNativeAccess { window.orderFrontRegardless() }
+        restoreHeadsetAfterNativeAccess = false
         if NSApp.isActive { control.makeKeyAndOrderFront(nil) }
-        print("[player] Native folder access finished")
+        renderer?.overlay?.setDiagnosticsVisible(diagnosticsSheetActive)
+        print("[player] Native access finished — headset restored")
     }
 
     // Entering browser mode is explicit; screen capture consent is requested on
