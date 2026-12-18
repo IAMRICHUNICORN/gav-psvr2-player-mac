@@ -3,7 +3,21 @@
 (() => {
   const TAG = "UNICORN_VR_061";
   let ready = false, stopped = false, pending = [], bytes = 0, selected = null, media = null;
-  let attachedVideo = null;
+  let attachedVideo = null, lastClock = null;
+  // The browser may perform tiny automatic gap corrections even without user input.
+  // The sequential native decoder cannot rewind, so tolerate only a narrowly
+  // bounded correction around the current playback clock.
+  function seekDelta(time, sample, now) {
+    const elapsed = Math.max(0, Math.min(1, (now - sample.stamp) / 1000));
+    const predicted = sample.time + (sample.paused ? 0 : elapsed * sample.rate);
+    return {delta: time - predicted, backward: time - sample.time};
+  }
+  function publishClock(v) {
+    const sample = {time:v.currentTime, paused:v.paused || v.seeking || v.readyState < 3,
+      rate:v.playbackRate, width:v.videoWidth, height:v.videoHeight};
+    lastClock = {...sample, stamp:performance.now()};
+    post("clock", sample);
+  }
   if (!window.MediaSource || !window.SourceBuffer) return;
   const originals = { add: MediaSource.prototype.addSourceBuffer, append: SourceBuffer.prototype.appendBuffer,
     create: URL.createObjectURL, change: SourceBuffer.prototype.changeType };
@@ -76,13 +90,25 @@
     if (v.mediaKeys) { stop("Encrypted media is unsupported."); return; }
     if (attachedVideo && attachedVideo !== v) { stop("Video changed; re-arm."); return; }
     if (!attachedVideo) {
+      // Do not open the native decoder in the middle of initial browser seeks.
+      if (v.seeking) return;
       attachedVideo = v;
-      v.addEventListener("seeking", () => stop("Seeking is not supported; re-arm."), {once:true});
+      v.addEventListener("seeking", () => {
+        if (stopped || !lastClock) return;
+        const {delta, backward} = seekDelta(v.currentTime, lastClock, performance.now());
+        if (Number.isFinite(delta) && Math.abs(delta) <= 0.35 && backward >= -0.10) {
+          console.info("UNICORN VR MSE: small clock correction", delta.toFixed(3) + "s");
+          publishClock(v);
+          return;
+        }
+        stop("Seek/discontinuity: " + lastClock.time.toFixed(3) + "s → " + v.currentTime.toFixed(3) +
+          "s (clock correction " + delta.toFixed(3) + "s); sequential stream must be re-armed.");
+      });
       v.addEventListener("ended", () => stop("Video ended."), {once:true});
-      post("clock", {time:v.currentTime, paused:v.paused, rate:v.playbackRate, width:v.videoWidth,height:v.videoHeight});
+      publishClock(v);
       for (const data of pending) post("segment", {data});
       pending=[]; bytes=0;
     }
-    post("clock", {time:v.currentTime, paused:v.paused || v.readyState < 3, rate:v.playbackRate, width:v.videoWidth,height:v.videoHeight});
+    publishClock(v);
   }, 100);
 })();
