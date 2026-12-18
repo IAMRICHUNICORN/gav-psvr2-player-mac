@@ -3310,34 +3310,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let directory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/UNICORN VR Browser 061/sessions")
             .appendingPathComponent(session)
-        // A new explicit browser handoff may replace a stream that is still
-        // waiting for its old relay to close.
-        if r.video?.isBrowserStream == true { enterBrave() }
-        guard r.braveMode else {
-            browserStatus = "Open Brave in VR first, then arm MSE again"
-            _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
-            return
-        }
+        // acceptBraveRequest already validated the explicit one-time local
+        // handoff. Browser-window capture is a different mode, not a prerequisite
+        // for decoding the original compressed video.
+        if pendingMSE == directory { return }
         cancelPendingMSE()
+        if r.video?.isBrowserStream == true {
+            r.video?.onEnd = nil
+            r.video?.stop()
+            r.video = nil
+            browserPlayback = false
+            r.onReturnToBrave = nil
+        }
         pendingMSE = directory
         browserStatus = "MSE: opening native decoder…"
+        print("[mse] accepted handoff (Brave capture mode: \(r.braveMode))")
         // FFmpeg may wait for enough segments to probe. Never block AppKit or
         // the headset renderer while opening a network input.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let decoder = UnicornVideo(url: url, force: true, streaming: true)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.pendingMSE == directory, let r = self.renderer, r.braveMode else {
+                guard let self, self.pendingMSE == directory, let r = self.renderer else {
                     decoder?.stop()
                     return
                 }
                 self.pendingMSE = nil
                 guard let decoder else {
-                    self.browserStatus = "MSE decoder could not open source"
+                    print("[mse] decoder could not open source")
                     _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
+                    if r.video == nil && !r.braveMode { self.enterBrave() }
+                    self.browserStatus = "MSE decoder could not open source — retry in Brave"
                     return
                 }
+                self.remuxer?.cancel()
+                self.remuxer = nil
+                if r.passthrough?.active == true { r.togglePassthrough() }
                 r.braveCapture?.stop()
                 r.braveMode = false
+                r.video?.onEnd = nil
                 r.video?.stop()
                 let source = VideoSource(stream: decoder, directory: directory, device: r.device)
                 r.video = source
